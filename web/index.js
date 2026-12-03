@@ -2327,17 +2327,21 @@ Alpine.store("app", {
     session.set(this.session);
   },
   get hasUpdate() {
-    const [latest, current] = [this.latest, this.version].map((value) => value.split(".").map(Number));
-    const index = latest.findIndex((value, position) => value !== current[position]);
-    return Boolean(this.latest) && index >= 0 && latest[index] > current[index];
+    return false;
   },
+  /** 版本记录只读取本服务自带的 CHANGELOG，不请求任何外部地址。 */
   async openReleases() {
     this.releasesOpen = true;
     this.checking = true;
-    const base = "https://raw.githubusercontent.com/ChouHX/g2api/main";
-    const [version, changelog] = await Promise.all([fetch(`${base}/VERSION`).then((r) => r.text()), fetch(`${base}/CHANGELOG.md`).then((r) => r.text())]).finally(() => this.checking = false);
-    this.latest = version.split("\n")[0];
-    this.releases = parseChangelog(changelog);
+    try {
+      const changelog = await fetch("/changelog").then((response) => response.ok ? response.text() : "");
+      this.releases = parseChangelog(changelog);
+    } catch {
+      this.releases = [];
+    } finally {
+      this.checking = false;
+      this.latest = this.version;
+    }
   },
   async logout() {
     try {

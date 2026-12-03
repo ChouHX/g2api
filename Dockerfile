@@ -21,6 +21,7 @@ WORKDIR /app
 COPY --from=build /chatgpt2api ./
 COPY web ./web
 COPY VERSION ./
+COPY CHANGELOG.md ./
 COPY config.example.yaml ./config.yaml
 
 ENV PORT=80

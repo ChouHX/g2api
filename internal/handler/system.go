@@ -3,6 +3,7 @@ package handler
 import (
 	"errors"
 	"net/http"
+	"os"
 
 	"github.com/basketikun/chatgpt2api/internal/config"
 	"github.com/basketikun/chatgpt2api/internal/service"
@@ -18,7 +19,10 @@ func NewSystemHandler(config *config.Config, proxy *service.ProxyService) *Syste
 	return &SystemHandler{config: config, proxy: proxy}
 }
 
-func (h *SystemHandler) RegisterVersion(router *gin.Engine) { router.GET("/version", h.version) }
+func (h *SystemHandler) RegisterVersion(router *gin.Engine) {
+	router.GET("/version", h.version)
+	router.GET("/changelog", h.changelog)
+}
 
 func (h *SystemHandler) RegisterRoutes(router *gin.RouterGroup) {
 	router.GET("/settings", h.settings)
@@ -51,6 +55,17 @@ func (h *SystemHandler) testClearance(c *gin.Context) {
 
 func (h *SystemHandler) version(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"version": h.config.Version})
+}
+
+// changelog 返回随镜像一起发布的 CHANGELOG，供页面「更新日志」展示，不依赖任何外部地址。
+func (h *SystemHandler) changelog(c *gin.Context) {
+	data, err := os.ReadFile("CHANGELOG.md")
+	if err != nil {
+		writeError(c, http.StatusNotFound, errors.New("更新日志不可用"))
+		return
+	}
+	c.Header("Cache-Control", "no-cache")
+	c.Data(http.StatusOK, "text/markdown; charset=utf-8", data)
 }
 
 func (h *SystemHandler) settings(c *gin.Context) {
