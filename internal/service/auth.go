@@ -47,9 +47,14 @@ type Identity struct {
 	Routes   []string
 	Credits  int
 	APIKeyID string
+	// Legacy 表示用户体系之前创建的专用密钥，没有归属账号，按不限次数处理。
+	Legacy bool
 }
 
 func (i Identity) IsAdmin() bool { return i.Role == "admin" }
+
+// Unlimited 表示不消耗生图次数：管理员与历史专用密钥。
+func (i Identity) Unlimited() bool { return i.IsAdmin() || i.Legacy }
 
 type AuthService struct {
 	repo     *repository.Repository
@@ -254,8 +259,8 @@ func (s *AuthService) Authenticate(ctx context.Context, authorization string, to
 	}
 	user, err := s.repo.UserByID(ctx, item.UserID)
 	if errors.Is(err, repository.ErrNotFound) {
-		// 兼容早期没有归属用户的专用密钥
-		return Identity{ID: item.ID, Name: item.Name, Role: item.Role, Plans: strings.Split(item.Plan, ","), Routes: strings.Split(item.Route, ","), APIKeyID: item.ID}, nil
+		// 兼容用户体系之前创建的专用密钥：没有归属账号，按不限次数处理
+		return Identity{ID: item.ID, Name: item.Name, Role: item.Role, Plans: splitList(item.Plan), Routes: splitList(item.Route), APIKeyID: item.ID, Legacy: true}, nil
 	}
 	if err != nil {
 		return Identity{}, err
@@ -603,7 +608,7 @@ func (s *AuthService) Redeem(ctx context.Context, userID string, code string) (i
 
 // ConsumeCredits 扣减生图次数；管理员不扣减。返回扣减后的剩余次数。
 func (s *AuthService) ConsumeCredits(ctx context.Context, identity Identity, amount int) (int, error) {
-	if identity.IsAdmin() || amount <= 0 {
+	if identity.Unlimited() || amount <= 0 {
 		return identity.Credits, nil
 	}
 	ok, err := s.repo.ConsumeCredits(ctx, identity.ID, amount)
@@ -621,7 +626,7 @@ func (s *AuthService) ConsumeCredits(ctx context.Context, identity Identity, amo
 }
 
 func (s *AuthService) RefundCredits(ctx context.Context, identity Identity, amount int) {
-	if identity.IsAdmin() || amount <= 0 {
+	if identity.Unlimited() || amount <= 0 {
 		return
 	}
 	s.repo.AddCredits(ctx, identity.ID, amount)

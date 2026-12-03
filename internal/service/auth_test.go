@@ -162,3 +162,23 @@ func TestPasswordChangeInvalidatesNothingButChangesLogin(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// 用户体系之前创建的专用密钥没有归属账号，应继续可用且不受额度限制。
+func TestLegacyAPIKeyStaysUnlimited(t *testing.T) {
+	auth, repo := newAuthFixture(t)
+	ctx := context.Background()
+	legacy := repository.APIKey{ID: "legacy1", Name: "旧密钥", Role: "user", Key: "sk-legacy", Plan: "free", Route: "web", Enabled: true}
+	if err := repo.SaveAPIKey(ctx, legacy); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := auth.Authenticate(ctx, "Bearer sk-legacy", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !identity.Legacy || !identity.Unlimited() {
+		t.Fatalf("got identity %#v", identity)
+	}
+	if _, err := auth.ConsumeCredits(ctx, identity, 4); err != nil {
+		t.Fatalf("legacy key should not consume credits: %v", err)
+	}
+}
