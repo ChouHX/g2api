@@ -17,11 +17,12 @@ var ErrTooManyTasks = errors.New("进行中的任务太多了，请等一部分�
 type TaskService struct {
 	repo     *repository.Repository
 	ai       *AIService
+	auth     *AuthService
 	config   *config.Config
 }
 
-func NewTaskService(repo *repository.Repository, ai *AIService, config *config.Config) *TaskService {
-	return &TaskService{repo: repo, ai: ai, config: config}
+func NewTaskService(repo *repository.Repository, ai *AIService, auth *AuthService, config *config.Config) *TaskService {
+	return &TaskService{repo: repo, ai: ai, auth: auth, config: config}
 }
 
 func (s *TaskService) List(ctx context.Context, ownerID string, ids []int64, types []string) ([]repository.Task, []int64, error) {
@@ -56,6 +57,11 @@ func (s *TaskService) SubmitImage(ctx context.Context, identity Identity, reques
 	if active >= maxActiveTasks {
 		return repository.Task{}, ErrTooManyTasks
 	}
+	// 按生成张数预扣生图次数，失败时在 runImage 里退回。
+	credits := max(1, request.Count)
+	if _, err := s.auth.ConsumeCredits(ctx, identity, credits); err != nil {
+		return repository.Task{}, err
+	}
 	if s.config.BaseURL != "" {
 		request.BaseURL = s.config.BaseURL
 	}
@@ -69,6 +75,7 @@ func (s *TaskService) SubmitImage(ctx context.Context, identity Identity, reques
 	item := repository.Task{OwnerID: identity.ID, HistoryID: historyID, TurnID: turnID, Title: taskTitle, Type: kind, Status: "queued", Prompt: request.Prompt, Model: request.Model, Size: request.Size, Quality: request.Quality, OutputCount: request.Count, BaseURL: request.BaseURL, CreatedAt: now, UpdatedAt: now}
 	item, err = s.repo.SaveTask(ctx, item)
 	if err != nil {
+		s.auth.RefundCredits(ctx, identity, credits)
 		return item, err
 	}
 	if item.HistoryID == nil {
@@ -103,6 +110,7 @@ func (s *TaskService) runImage(identity Identity, task repository.Task, request 
 		}
 		task.Status, task.Error, task.Progress = "error", err.Error(), ""
 		s.repo.SaveTask(ctx, task)
+		s.auth.RefundCredits(ctx, identity, max(1, task.OutputCount))
 		return
 	}
 	output := make([]repository.TaskResult, 0, len(results))

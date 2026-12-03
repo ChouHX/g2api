@@ -1,5 +1,15 @@
-# 认证密钥，调用 API 必须在请求头中携带 Bearer {api-key}
-api-key: chatgpt2api
+# 兼容用的管理员密钥：留空表示只用账号密码登录（推荐）。
+# 填写后仍可用 Bearer {api-key} 直接以管理员身份调用，方便脚本迁移。
+api-key: ""
+
+# 账号与注册
+auth:
+  # 是否开放自助注册，关闭后只能由管理员在「用户」页创建账号
+  allow_register: true
+  # 初始管理员用户名，首次启动且没有任何管理员时创建
+  admin_username: admin
+  # 初始管理员密码，留空则沿用 api-key，都没有时随机生成并打印到日志
+  admin_password: ""
 
 # 全局代理地址，留空表示不启用（支持 HTTP/HTTPS/SOCKS5 等）
 proxy: ""

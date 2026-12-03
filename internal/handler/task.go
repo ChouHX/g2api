@@ -74,6 +74,10 @@ func writeTask(c *gin.Context, item repository.Task, err error) {
 		writeError(c, http.StatusTooManyRequests, err)
 		return
 	}
+	if errors.Is(err, service.ErrNotEnoughCredit) {
+		writeError(c, http.StatusPaymentRequired, err)
+		return
+	}
 	writeResult(c, taskResponse(item), err)
 }
 func splitQuery(value string) []string {

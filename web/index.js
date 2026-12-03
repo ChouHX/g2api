@@ -9,6 +9,9 @@ const session = {
   get: () => JSON.parse(localStorage.getItem(SESSION_KEY)),
   set: (value) => localStorage.setItem(SESSION_KEY, JSON.stringify(value)),
   clear: () => localStorage.removeItem(SESSION_KEY),
+  get token() {
+    return session.get()?.token;
+  },
 };
 
 function errorText(value) {
@@ -17,7 +20,7 @@ function errorText(value) {
   return typeof value.message === "string" ? value.message : errorText(value.error);
 }
 
-async function send(path, { method = "GET", body, headers = {}, key = session.get()?.key, signal } = {}) {
+async function send(path, { method = "GET", body, headers = {}, key = session.token, signal } = {}) {
   const json = body !== undefined && !(body instanceof FormData);
   const response = await fetch(path, {
     method,
@@ -25,7 +28,7 @@ async function send(path, { method = "GET", body, headers = {}, key = session.ge
     headers: { ...(key ? { Authorization: `Bearer ${key}` } : {}), ...(json ? { "Content-Type": "application/json" } : {}), ...headers },
     body: json ? JSON.stringify(body) : body,
   });
-  if (response.status === 401 && path !== "/auth/login") {
+  if (response.status === 401 && !["/auth/login", "/auth/register"].includes(path)) {
     session.clear();
     location.replace("/login");
     return new Promise(() => {});
@@ -392,16 +395,46 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /* ---------- 页面：login ---------- */
 Alpine.data("login", () => ({
-  key: "",
+  username: "",
+  password: "",
+  confirm: "",
+  mode: "login",
+  allowRegister: false,
   visible: false,
   loading: false,
   error: "",
 
+  async init() {
+    try {
+      const data = await api("/auth/config");
+      this.allowRegister = Boolean(data.allow_register);
+    } catch {
+      this.allowRegister = false;
+    }
+  },
+
+  get isRegister() {
+    return this.mode === "register";
+  },
+
+  switchMode(mode) {
+    this.mode = mode;
+    this.error = "";
+    this.password = "";
+    this.confirm = "";
+  },
+
   async submit() {
+    if (!this.username || !this.password) return;
+    if (this.isRegister && this.password !== this.confirm) {
+      this.error = "两次输入的密码不一致";
+      return;
+    }
     this.loading = true;
     try {
-      const data = await api("/auth/login", { method: "POST", body: {}, key: this.key });
-      session.set({ key: this.key, role: data.role, name: data.name });
+      const path = this.isRegister ? "/auth/register" : "/auth/login";
+      const data = await api(path, { method: "POST", body: { username: this.username, password: this.password }, key: null });
+      session.set({ token: data.token, role: data.user.role, name: data.user.username, credits: data.user.credits });
       this.$go("/");
     } catch (error) {
       this.error = error.message;
@@ -610,6 +643,12 @@ Alpine.data("chat", () => {
     },
 
     async loadQuota() {
+      try {
+        const me = (await api("/api/auth/me")).user;
+        Alpine.store("app").patchSession({ credits: me.credits, name: me.username });
+      } catch (error) {
+        toast(error.message);
+      }
       if (session.get().role !== "admin") return;
       try {
         this.quota = (await api("/api/accounts/summary")).quota;
@@ -1418,26 +1457,36 @@ Alpine.data("accounts", () => {
   };
 });
 
-/* ---------- 页面：keys ---------- */
+/* ---------- 页面：keys（我的 API） ---------- */
 Alpine.data("keys", () => ({
   items: [],
+  user: null,
   loading: true,
   query: "",
   page: 1,
   size: 20,
-  form: { open: false, id: "", name: "", key: "", plan: "free", route: "web", error: "", saving: false },
+  form: { open: false, id: "", name: "", error: "", saving: false },
 
   async init() {
-    await this.load();
+    await Promise.all([this.load(), this.loadUser()]);
   },
 
   async load() {
     try {
-      this.items = (await api("/api/auth/users")).items;
+      this.items = (await api("/api/auth/keys")).items;
     } catch (error) {
       toast(error.message);
     } finally {
       this.loading = false;
+    }
+  },
+
+  async loadUser() {
+    try {
+      this.user = (await api("/api/auth/me")).user;
+      Alpine.store("app").patchSession({ credits: this.user.credits });
+    } catch (error) {
+      toast(error.message);
     }
   },
 
@@ -1450,14 +1499,14 @@ Alpine.data("keys", () => ({
   },
 
   openForm(item) {
-    this.form = { open: true, id: item?.id ?? "", name: item?.name ?? "", key: item?.key ?? "", plan: item?.plan ?? ["free"], route: item?.route ?? ["web"], error: "", saving: false };
+    this.form = { open: true, id: item?.id ?? "", name: item?.name ?? "", error: "", saving: false };
   },
 
   async save() {
     this.form.saving = true;
     try {
-      const body = { name: this.form.name, key: this.form.key, plan: this.form.plan, route: this.form.route };
-      this.items = (await api(this.form.id ? `/api/auth/users/${this.form.id}` : "/api/auth/users", { method: "POST", body })).items;
+      const body = { name: this.form.name };
+      this.items = (await api(this.form.id ? `/api/auth/keys/${this.form.id}` : "/api/auth/keys", { method: "POST", body })).items;
       this.form.open = false;
     } catch (error) {
       this.form.error = error.message;
@@ -1468,7 +1517,7 @@ Alpine.data("keys", () => ({
 
   async toggle(item, enabled) {
     try {
-      this.items = (await api(`/api/auth/users/${item.id}`, { method: "POST", body: { enabled } })).items;
+      this.items = (await api(`/api/auth/keys/${item.id}`, { method: "POST", body: { enabled } })).items;
     } catch (error) {
       toast(error.message);
       await this.load();
@@ -1478,10 +1527,226 @@ Alpine.data("keys", () => ({
   async remove(item) {
     if (!await confirmDialog({ title: "删除密钥", text: `删除「${item.name || item.key}」后，使用它的调用会立即失效。`, ok: "删除" })) return;
     try {
-      this.items = (await api(`/api/auth/users/${item.id}`, { method: "DELETE" })).items;
+      this.items = (await api(`/api/auth/keys/${item.id}`, { method: "DELETE" })).items;
     } catch (error) {
       toast(error.message);
     }
+  },
+}));
+
+/* ---------- 页面：wallet（我的额度与兑换） ---------- */
+Alpine.data("wallet", () => ({
+  user: null,
+  records: [],
+  code: "",
+  redeeming: false,
+  error: "",
+  loading: true,
+
+  async init() {
+    await this.load();
+  },
+
+  async load() {
+    try {
+      const [me, history] = await Promise.all([api("/api/auth/me"), api("/api/auth/redeem/records")]);
+      this.user = me.user;
+      this.records = history.items;
+      Alpine.store("app").patchSession({ credits: me.user.credits });
+    } catch (error) {
+      toast(error.message);
+    } finally {
+      this.loading = false;
+    }
+  },
+
+  async redeem() {
+    if (!this.code) return;
+    this.redeeming = true;
+    this.error = "";
+    try {
+      const data = await api("/api/auth/redeem", { method: "POST", body: { code: this.code } });
+      this.user = data.user;
+      Alpine.store("app").patchSession({ credits: data.user.credits });
+      this.code = "";
+      toast(`兑换成功，当前剩余 ${data.credits} 次`, "success");
+      await this.load();
+    } catch (error) {
+      this.error = error.message;
+    } finally {
+      this.redeeming = false;
+    }
+  },
+}));
+
+/* ---------- 页面：users（管理员） ---------- */
+Alpine.data("users", () => ({
+  items: [],
+  loading: true,
+  query: "",
+  page: 1,
+  size: 20,
+  form: { open: false, id: "", username: "", password: "", role: "user", credits: 0, plan: ["free"], route: ["web"], enabled: true, error: "", saving: false },
+
+  async init() {
+    await this.load();
+  },
+
+  async load() {
+    try {
+      this.items = (await api("/api/users")).items;
+    } catch (error) {
+      toast(error.message);
+    } finally {
+      this.loading = false;
+    }
+  },
+
+  get filtered() {
+    return this.items.filter((item) => item.username.includes(this.query));
+  },
+
+  get paged() {
+    return this.filtered.slice((this.page - 1) * this.size, this.page * this.size);
+  },
+
+  openForm(item) {
+    this.form = {
+      open: true,
+      id: item?.id ?? "",
+      username: item?.username ?? "",
+      password: "",
+      role: item?.role ?? "user",
+      credits: item?.credits ?? 0,
+      plan: item?.plan?.length ? item.plan : ["free"],
+      route: item?.route?.length ? item.route : ["web"],
+      enabled: item?.enabled ?? true,
+      error: "",
+      saving: false,
+    };
+  },
+
+  async save() {
+    this.form.saving = true;
+    try {
+      const body = { username: this.form.username, role: this.form.role, credits: Number(this.form.credits) || 0, plan: this.form.plan, route: this.form.route, enabled: this.form.enabled };
+      if (this.form.password) body.password = this.form.password;
+      if (this.form.id) await api(`/api/users/${this.form.id}`, { method: "POST", body });
+      else await api("/api/users", { method: "POST", body: { ...body, password: this.form.password } });
+      this.form.open = false;
+      await this.load();
+    } catch (error) {
+      this.form.error = error.message;
+    } finally {
+      this.form.saving = false;
+    }
+  },
+
+  async toggle(item, enabled) {
+    try {
+      await api(`/api/users/${item.id}`, { method: "POST", body: { enabled } });
+      await this.load();
+    } catch (error) {
+      toast(error.message);
+    }
+  },
+
+  async remove(item) {
+    if (!await confirmDialog({ title: "删除用户", text: `删除「${item.username}」后，其密钥与登录会话会同时失效。`, ok: "删除" })) return;
+    try {
+      await api(`/api/users/${item.id}`, { method: "DELETE" });
+      await this.load();
+    } catch (error) {
+      toast(error.message);
+    }
+  },
+}));
+
+/* ---------- 页面：redeem（管理员：兑换码） ---------- */
+Alpine.data("redeem", () => ({
+  items: [],
+  records: [],
+  loading: true,
+  query: "",
+  page: 1,
+  size: 20,
+  tab: "codes",
+  form: { open: false, id: "", code: "", credits: 10, max_uses: 1, note: "", error: "", saving: false },
+
+  async init() {
+    await this.load();
+  },
+
+  async load() {
+    try {
+      const [codes, records] = await Promise.all([api("/api/redeem-codes"), api("/api/redeem-records")]);
+      this.items = codes.items;
+      this.records = records.items;
+    } catch (error) {
+      toast(error.message);
+    } finally {
+      this.loading = false;
+    }
+  },
+
+  get filtered() {
+    return this.items.filter((item) => item.code.includes(this.query.toUpperCase()) || item.note.includes(this.query));
+  },
+
+  get paged() {
+    return this.filtered.slice((this.page - 1) * this.size, this.page * this.size);
+  },
+
+  openForm(item) {
+    this.form = { open: true, id: item?.id ?? "", code: item?.code ?? "", credits: item?.credits ?? 10, max_uses: item?.max_uses ?? 1, note: item?.note ?? "", error: "", saving: false };
+  },
+
+  async save() {
+    this.form.saving = true;
+    try {
+      const body = { code: this.form.code, credits: Number(this.form.credits) || 0, max_uses: Number(this.form.max_uses) || 1, note: this.form.note };
+      if (this.form.id) await api(`/api/redeem-codes/${this.form.id}`, { method: "POST", body: { credits: body.credits, max_uses: body.max_uses, note: body.note } });
+      else await api("/api/redeem-codes", { method: "POST", body });
+      this.form.open = false;
+      await this.load();
+    } catch (error) {
+      this.form.error = error.message;
+    } finally {
+      this.form.saving = false;
+    }
+  },
+
+  async toggle(item, enabled) {
+    try {
+      await api(`/api/redeem-codes/${item.id}`, { method: "POST", body: { enabled } });
+      await this.load();
+    } catch (error) {
+      toast(error.message);
+    }
+  },
+
+  async remove(item) {
+    if (!await confirmDialog({ title: "删除兑换码", text: `删除「${item.code}」后无法再被兑换。`, ok: "删除" })) return;
+    try {
+      await api(`/api/redeem-codes/${item.id}`, { method: "DELETE" });
+      await this.load();
+    } catch (error) {
+      toast(error.message);
+    }
+  },
+
+  async generate() {
+    try {
+      const item = (await api("/api/redeem-codes", { method: "POST", body: { credits: 10, max_uses: 1 } })).item;
+      await this.load();
+      toast(`已生成兑换码 ${item.code}`, "success");
+    } catch (error) {
+      toast(error.message);
+    }
+  },
+
+  copy(code) {
+    copyText(code);
   },
 }));
 
@@ -1717,6 +1982,7 @@ Alpine.data("logs", () => {
 /** 左侧分组：保存时只提交有改动的分组字段，服务端按字段合并。 */
 const SETTING_TABS = [
   { key: "global", label: "全局设置", fields: ["image_model_name", "default_upstream_model_name", "default_thinking_effort", "image_codex_model", "image_codex_image_model", "global_system_prompt"] },
+  { key: "auth", label: "账号与注册", fields: ["auth"] },
   { key: "account", label: "账号维护", fields: ["refresh_account_interval_minute", "auto_remove_invalid_accounts"] },
   { key: "image", label: "图片生成", fields: ["base_url", "image_retention_days", "image_poll_timeout_secs", "image_account_concurrency", "image_account_retries", "remove_conversation_after_result"] },
   { key: "storage", label: "图片存储", fields: ["image_storage"] },
@@ -1914,13 +2180,14 @@ const docs = [
 Alpine.data("docs", () => ({
   docs,
   base: location.origin,
-  key: session.get().key,
+  key: "",
   models: [],
   guides: [["overview", "接入说明"], ["authentication", "身份认证"], ["models", "可用模型"]],
   active: "overview",
 
   init() {
     api("/v1/models").then((result) => this.models = result.data.map((model) => model.id)).catch((error) => toast(error.message));
+    api("/api/auth/keys").then((result) => this.key = result.items.find((item) => item.enabled)?.key ?? "").catch(() => this.key = "");
   },
 
   jump(id) {
@@ -1937,13 +2204,26 @@ const routes = {
   "/login": { page: "login", bare: true },
   "/overview": { page: "overview", role: ADMIN },
   "/chat": { page: "chat" },
+  "/wallet": { page: "wallet" },
+  "/keys": { page: "keys" },
   "/accounts": { page: "accounts", role: ADMIN },
-  "/keys": { page: "keys", role: ADMIN },
+  "/users": { page: "users", role: ADMIN },
+  "/redeem": { page: "redeem", role: ADMIN },
   "/gallery": { page: "gallery", role: ADMIN },
   "/logs": { page: "logs", role: ADMIN },
   "/settings": { page: "settings", role: ADMIN },
-  "/docs": { page: "docs", role: ADMIN },
+  "/docs": { page: "docs" },
 };
+
+const userNav = [
+  { group: "创作" },
+  { path: "/chat", label: "创作台", icon: "message-circle" },
+  { group: "账号" },
+  { path: "/wallet", label: "额度与兑换", icon: "coins" },
+  { path: "/keys", label: "API 密钥", icon: "key-round" },
+  { group: "文档" },
+  { path: "/docs", label: "API", icon: "book-open" },
+];
 
 const adminNav = [
   { group: "创作" },
@@ -1951,10 +2231,14 @@ const adminNav = [
   { group: "管理" },
   { path: "/overview", label: "概览", icon: "layout-dashboard" },
   { path: "/accounts", label: "号池", icon: "users-round" },
-  { path: "/keys", label: "密钥", icon: "key-round" },
+  { path: "/users", label: "用户", icon: "users" },
+  { path: "/redeem", label: "兑换码", icon: "ticket" },
   { path: "/gallery", label: "图库", icon: "images" },
   { path: "/logs", label: "日志", icon: "scroll-text" },
   { path: "/settings", label: "设置", icon: "settings-2" },
+  { group: "账号" },
+  { path: "/wallet", label: "我的额度", icon: "coins" },
+  { path: "/keys", label: "我的密钥", icon: "key-round" },
   { group: "文档" },
   { path: "/docs", label: "API", icon: "book-open" },
 ];
@@ -1987,10 +2271,17 @@ Alpine.store("app", {
     return this.session?.role === ADMIN;
   },
   get nav() {
-    return !this.bare && this.admin;
+    return !this.bare;
   },
   get navItems() {
-    return adminNav;
+    return this.admin ? adminNav : userNav;
+  },
+  get credits() {
+    return this.session?.credits ?? 0;
+  },
+  patchSession(values) {
+    this.session = { ...this.session, ...values };
+    session.set(this.session);
   },
   get hasUpdate() {
     const [latest, current] = [this.latest, this.version].map((value) => value.split(".").map(Number));
@@ -2000,12 +2291,17 @@ Alpine.store("app", {
   async openReleases() {
     this.releasesOpen = true;
     this.checking = true;
-    const base = "https://raw.githubusercontent.com/basketikun/chatgpt2api/main";
+    const base = "https://raw.githubusercontent.com/ChouHX/g2api/main";
     const [version, changelog] = await Promise.all([fetch(`${base}/VERSION`).then((r) => r.text()), fetch(`${base}/CHANGELOG.md`).then((r) => r.text())]).finally(() => this.checking = false);
     this.latest = version.split("\n")[0];
     this.releases = parseChangelog(changelog);
   },
-  logout() {
+  async logout() {
+    try {
+      await api("/auth/logout", { method: "POST" });
+    } catch {
+      // 会话已失效时忽略
+    }
     session.clear();
     this.session = null;
     navigate("/login");

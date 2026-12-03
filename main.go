@@ -38,12 +38,22 @@ func main() {
 	aiService := service.NewAIService(accountService, catalogService, imageService, logService, proxyService, cfg)
 	audioService := service.NewAudioService(accountService, logService, proxyService, cfg)
 	authService := service.NewAuthService(repo, cfg.APIKey)
-	taskService := service.NewTaskService(repo, aiService, cfg)
+	if created, generated, err := authService.EnsureBootstrap(ctx, cfg.Auth.AdminUsername, cfg.Auth.AdminPassword); err != nil {
+		log.Fatal(err)
+	} else if created {
+		if generated != "" {
+			log.Printf("已创建管理员账号 %s，初始密码：%s（请登录后立即修改）", cfg.Auth.AdminUsername, generated)
+		} else {
+			log.Printf("已创建管理员账号 %s", cfg.Auth.AdminUsername)
+		}
+	}
+	taskService := service.NewTaskService(repo, aiService, authService, cfg)
 	authHandler := handler.NewAuthHandler(authService, cfg.Version)
+	authHandler.SetRegistration(service.RegistrationPolicy{AllowRegister: cfg.Auth.AllowRegister})
 	systemHandler := handler.NewSystemHandler(cfg, proxyService)
 	engine := gin.New()
 	engine.Use(gin.Recovery(), handler.CORS, handler.LimitBody(cfg))
-	authHandler.RegisterLogin(engine)
+	authHandler.RegisterPublic(engine)
 	systemHandler.RegisterVersion(engine)
 	imageHandler := handler.NewImageHandler(imageService)
 	imageHandler.RegisterPublic(engine)
@@ -52,9 +62,10 @@ func main() {
 	api := engine.Group("/api", identity)
 	handler.NewConversationHandler(conversationService).RegisterRoutes(api)
 	taskHandler.RegisterRoutes(api)
+	authHandler.RegisterRoutes(api)
 	admin := engine.Group("/api", identity, handler.Admin)
 	handler.NewAccountHandler(accountService).RegisterRoutes(admin)
-	authHandler.RegisterRoutes(admin)
+	authHandler.RegisterAdminRoutes(admin)
 	systemHandler.RegisterRoutes(admin)
 	handler.NewOAuthHandler(service.NewOAuthService(proxyService), accountService).RegisterRoutes(admin)
 	handler.NewSourceHandler(service.NewSourceService(repo, accountService, proxyService)).RegisterRoutes(admin)
@@ -63,7 +74,7 @@ func main() {
 	handler.NewOverviewHandler(service.NewOverviewService(repo)).RegisterRoutes(admin)
 	v1 := engine.Group("/v1", identity)
 	handler.NewCatalogHandler(catalogService, cfg).RegisterRoutes(v1)
-	handler.NewAIHandler(aiService, logService).RegisterRoutes(v1)
+	handler.NewAIHandler(aiService, logService, authService).RegisterRoutes(v1)
 	handler.NewAudioHandler(audioService, logService).RegisterRoutes(v1)
 	engine.NoRoute(handler.Static("web"))
 	repo.FailRunningTasks(context.Background(), time.Now().UTC())

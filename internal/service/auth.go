@@ -2,7 +2,12 @@ package service
 
 import (
 	"context"
+	"crypto/pbkdf2"
+	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"strconv"
 	"strings"
@@ -13,15 +18,38 @@ import (
 	"github.com/google/uuid"
 )
 
-var ErrUnauthorized = errors.New("密钥无效或已失效，请重新登录")
+var (
+	ErrUnauthorized    = errors.New("账号或密码不正确")
+	ErrSessionExpired  = errors.New("登录已失效，请重新登录")
+	ErrDisabled        = errors.New("账号已被停用")
+	ErrNotEnoughCredit = errors.New("生图次数不足，请先兑换")
+	ErrUserExists      = errors.New("这个用户名已经被占用了")
+)
 
-type Identity struct {
-	ID    string
-	Name  string
-	Role  string
-	Plans  []string
-	Routes []string
+const (
+	sessionTTL        = 30 * 24 * time.Hour
+	passwordIter      = 120000
+	passwordKeyLength = 32
+	sessionPrefix     = "s_"
+)
+
+// RegistrationPolicy 控制站点是否开放自助注册。
+type RegistrationPolicy struct {
+	AllowRegister bool
 }
+
+// Identity 是请求上下文里的登录主体：既可能是网页登录会话，也可能是用户自建 API Key。
+type Identity struct {
+	ID       string
+	Name     string
+	Role     string
+	Plans    []string
+	Routes   []string
+	Credits  int
+	APIKeyID string
+}
+
+func (i Identity) IsAdmin() bool { return i.Role == "admin" }
 
 type AuthService struct {
 	repo     *repository.Repository
@@ -37,6 +65,219 @@ type cachedKey struct {
 
 func NewAuthService(repo *repository.Repository, adminKey string) *AuthService {
 	return &AuthService{repo: repo, adminKey: adminKey, keys: map[string]cachedKey{}}
+}
+
+/* ---------- 口令与会话 ---------- */
+
+func hashPassword(password string) (string, error) {
+	salt := make([]byte, 16)
+	if _, err := rand.Read(salt); err != nil {
+		return "", err
+	}
+	key, err := pbkdf2.Key(sha256.New, password, salt, passwordIter, passwordKeyLength)
+	if err != nil {
+		return "", err
+	}
+	return "pbkdf2_sha256$" + strconv.Itoa(passwordIter) + "$" + base64.RawStdEncoding.EncodeToString(salt) + "$" + base64.RawStdEncoding.EncodeToString(key), nil
+}
+
+func checkPassword(stored string, password string) bool {
+	parts := strings.Split(stored, "$")
+	if len(parts) != 4 || parts[0] != "pbkdf2_sha256" {
+		return false
+	}
+	iter, err := strconv.Atoi(parts[1])
+	if err != nil || iter <= 0 {
+		return false
+	}
+	salt, err := base64.RawStdEncoding.DecodeString(parts[2])
+	if err != nil {
+		return false
+	}
+	expected, err := base64.RawStdEncoding.DecodeString(parts[3])
+	if err != nil {
+		return false
+	}
+	key, err := pbkdf2.Key(sha256.New, password, salt, iter, len(expected))
+	if err != nil {
+		return false
+	}
+	return subtle.ConstantTimeCompare(key, expected) == 1
+}
+
+func sessionHash(token string) string {
+	digest := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(digest[:])
+}
+
+func randomToken(prefix string) string {
+	buf := make([]byte, 24)
+	if _, err := rand.Read(buf); err != nil {
+		return prefix + strings.ReplaceAll(uuid.NewString(), "-", "")
+	}
+	return prefix + hex.EncodeToString(buf)
+}
+
+// EnsureBootstrap 在没有管理员时创建初始管理员；用户名取 ADMIN_USERNAME，密码取 ADMIN_PASSWORD，
+// 都没有时沿用旧的管理员密钥，仍然没有就生成随机密码并返回，由调用方打印到日志。
+func (s *AuthService) EnsureBootstrap(ctx context.Context, username string, password string) (created bool, generated string, err error) {
+	users, err := s.repo.Users(ctx)
+	if err != nil {
+		return false, "", err
+	}
+	for _, user := range users {
+		if user.Role == "admin" {
+			return false, "", nil
+		}
+	}
+	if username == "" {
+		username = "admin"
+	}
+	if password == "" {
+		password = s.adminKey
+	}
+	if password == "" {
+		password = randomToken("")
+		generated = password
+	}
+	hash, err := hashPassword(password)
+	if err != nil {
+		return false, "", err
+	}
+	now := time.Now().UTC()
+	item := repository.User{ID: newID(), Username: username, PasswordHash: hash, Role: "admin", Enabled: true, Credits: 0, Plan: "free,plus,team,pro", Route: "web,codex", CreatedAt: now, UpdatedAt: now}
+	if err := s.repo.SaveUser(ctx, item); err != nil {
+		return false, "", err
+	}
+	return true, generated, nil
+}
+
+func (s *AuthService) Login(ctx context.Context, username string, password string) (string, repository.User, error) {
+	username = strings.TrimSpace(username)
+	if username == "" || password == "" {
+		return "", repository.User{}, ErrUnauthorized
+	}
+	user, err := s.repo.UserByUsername(ctx, username)
+	if errors.Is(err, repository.ErrNotFound) {
+		return "", repository.User{}, ErrUnauthorized
+	}
+	if err != nil {
+		return "", repository.User{}, err
+	}
+	if !checkPassword(user.PasswordHash, password) {
+		return "", repository.User{}, ErrUnauthorized
+	}
+	if !user.Enabled {
+		return "", repository.User{}, ErrDisabled
+	}
+	token := randomToken(sessionPrefix)
+	now := time.Now().UTC()
+	if err := s.repo.SaveSession(ctx, repository.Session{TokenHash: sessionHash(token), UserID: user.ID, CreatedAt: now, ExpiresAt: now.Add(sessionTTL)}); err != nil {
+		return "", repository.User{}, err
+	}
+	user.LastLoginAt = &now
+	if err := s.repo.SaveUser(ctx, user); err != nil {
+		return "", repository.User{}, err
+	}
+	s.repo.DeleteExpiredSessions(ctx, now)
+	return token, user, nil
+}
+
+func (s *AuthService) Logout(ctx context.Context, token string) error {
+	if !strings.HasPrefix(token, sessionPrefix) {
+		return nil
+	}
+	return s.repo.DeleteSession(ctx, sessionHash(token))
+}
+
+func (s *AuthService) Register(ctx context.Context, username string, password string) (string, repository.User, error) {
+	username = strings.TrimSpace(username)
+	if len([]rune(username)) < 2 || len([]rune(username)) > 32 {
+		return "", repository.User{}, errors.New("用户名需要 2 到 32 个字符")
+	}
+	if len(password) < 6 {
+		return "", repository.User{}, errors.New("密码至少需要 6 位")
+	}
+	exists, err := s.repo.UsernameExists(ctx, username, "")
+	if err != nil {
+		return "", repository.User{}, err
+	}
+	if exists {
+		return "", repository.User{}, ErrUserExists
+	}
+	hash, err := hashPassword(password)
+	if err != nil {
+		return "", repository.User{}, err
+	}
+	now := time.Now().UTC()
+	item := repository.User{ID: newID(), Username: username, PasswordHash: hash, Role: "user", Enabled: true, Credits: 0, Plan: "free", Route: "web", CreatedAt: now, UpdatedAt: now}
+	if err := s.repo.SaveUser(ctx, item); err != nil {
+		return "", repository.User{}, err
+	}
+	return s.Login(ctx, username, password)
+}
+
+/* ---------- 鉴权 ---------- */
+
+func (s *AuthService) Authenticate(ctx context.Context, authorization string, touch bool) (Identity, error) {
+	scheme, token, ok := strings.Cut(authorization, " ")
+	if !ok || !strings.EqualFold(scheme, "bearer") || token == "" {
+		return Identity{}, ErrUnauthorized
+	}
+	if s.adminKey != "" && subtle.ConstantTimeCompare([]byte(token), []byte(s.adminKey)) == 1 {
+		return Identity{ID: "admin", Name: "管理员", Role: "admin", Plans: []string{"free", "plus", "team", "pro"}, Routes: []string{"web", "codex"}}, nil
+	}
+	if strings.HasPrefix(token, sessionPrefix) {
+		user, err := s.repo.SessionUser(ctx, sessionHash(token), time.Now().UTC())
+		if errors.Is(err, repository.ErrNotFound) {
+			return Identity{}, ErrSessionExpired
+		}
+		if err != nil {
+			return Identity{}, err
+		}
+		if !user.Enabled {
+			return Identity{}, ErrDisabled
+		}
+		return userIdentity(user, ""), nil
+	}
+	item, err := s.apiKey(ctx, token)
+	if errors.Is(err, repository.ErrNotFound) {
+		return Identity{}, ErrUnauthorized
+	}
+	if err != nil {
+		return Identity{}, err
+	}
+	if touch {
+		if err := s.repo.TouchAPIKey(ctx, item.ID, time.Now().UTC()); err != nil {
+			return Identity{}, err
+		}
+	}
+	user, err := s.repo.UserByID(ctx, item.UserID)
+	if errors.Is(err, repository.ErrNotFound) {
+		// 兼容早期没有归属用户的专用密钥
+		return Identity{ID: item.ID, Name: item.Name, Role: item.Role, Plans: strings.Split(item.Plan, ","), Routes: strings.Split(item.Route, ","), APIKeyID: item.ID}, nil
+	}
+	if err != nil {
+		return Identity{}, err
+	}
+	if !user.Enabled {
+		return Identity{}, ErrDisabled
+	}
+	return userIdentity(user, item.ID), nil
+}
+
+func userIdentity(user repository.User, apiKeyID string) Identity {
+	return Identity{ID: user.ID, Name: user.Username, Role: user.Role, Plans: splitList(user.Plan), Routes: splitList(user.Route), Credits: user.Credits, APIKeyID: apiKeyID}
+}
+
+func splitList(value string) []string {
+	result := []string{}
+	for _, item := range strings.Split(value, ",") {
+		if item = strings.TrimSpace(item); item != "" {
+			result = append(result, item)
+		}
+	}
+	return result
 }
 
 func (s *AuthService) apiKey(ctx context.Context, key string) (repository.APIKey, error) {
@@ -62,102 +303,217 @@ func (s *AuthService) clearKeys() {
 	s.mu.Unlock()
 }
 
-func (s *AuthService) Authenticate(ctx context.Context, authorization string, touch bool) (Identity, error) {
-	scheme, key, ok := strings.Cut(authorization, " ")
-	if !ok || !strings.EqualFold(scheme, "bearer") || key == "" {
-		return Identity{}, ErrUnauthorized
-	}
-	if subtle.ConstantTimeCompare([]byte(key), []byte(s.adminKey)) == 1 {
-		return Identity{ID: "admin", Name: "管理员", Role: "admin", Routes: []string{"web"}}, nil
-	}
-	item, err := s.apiKey(ctx, key)
-	if errors.Is(err, repository.ErrNotFound) {
-		return Identity{}, ErrUnauthorized
-	}
+// IdentityByUser 读取用户最新的额度与角色，用于扣次数后刷新上下文。
+func (s *AuthService) IdentityByUser(ctx context.Context, userID string) (Identity, error) {
+	user, err := s.repo.UserByID(ctx, userID)
 	if err != nil {
 		return Identity{}, err
 	}
-	if touch {
-		if err := s.repo.TouchAPIKey(ctx, item.ID, time.Now().UTC()); err != nil {
-			return Identity{}, err
-		}
-	}
-	return Identity{ID: item.ID, Name: item.Name, Role: item.Role, Plans: strings.Split(item.Plan, ","), Routes: strings.Split(item.Route, ",")}, nil
+	return userIdentity(user, ""), nil
 }
 
-func (s *AuthService) List(ctx context.Context) ([]repository.APIKey, error) {
-	return s.repo.APIKeys(ctx, "user")
+/* ---------- 用户 ---------- */
+
+func (s *AuthService) User(ctx context.Context, id string) (repository.User, error) {
+	return s.repo.UserByID(ctx, id)
 }
 
-func (s *AuthService) Create(ctx context.Context, name string, key string, plan []string, route []string) (repository.APIKey, error) {
-	if key == "" {
-		return repository.APIKey{}, errors.New("请输入新的专用密钥")
+func (s *AuthService) Users(ctx context.Context) ([]repository.User, error) {
+	return s.repo.Users(ctx)
+}
+
+func (s *AuthService) CreateUser(ctx context.Context, username string, password string, role string, credits int, plan []string, route []string) (repository.User, error) {
+	username = strings.TrimSpace(username)
+	if len([]rune(username)) < 2 || len([]rune(username)) > 32 {
+		return repository.User{}, errors.New("用户名需要 2 到 32 个字符")
 	}
-	if key == s.adminKey {
-		return repository.APIKey{}, errors.New("这个密钥和管理员密钥冲突了，请换一个新的密钥")
+	if len(password) < 6 {
+		return repository.User{}, errors.New("密码至少需要 6 位")
 	}
-	exists, err := s.repo.APIKeyExists(ctx, key, "")
+	if role != "admin" && role != "user" {
+		role = "user"
+	}
+	exists, err := s.repo.UsernameExists(ctx, username, "")
 	if err != nil {
-		return repository.APIKey{}, err
+		return repository.User{}, err
 	}
 	if exists {
-		return repository.APIKey{}, errors.New("这个专用密钥已经存在，请换一个新的密钥")
+		return repository.User{}, ErrUserExists
 	}
-	name, err = s.availableName(ctx, name, "")
+	hash, err := hashPassword(password)
 	if err != nil {
-		return repository.APIKey{}, err
+		return repository.User{}, err
 	}
-	item := repository.APIKey{ID: strings.ReplaceAll(uuid.NewString(), "-", ""), Name: name, Role: "user", Key: key, Plan: strings.Join(plan, ","), Route: strings.Join(route, ","), Enabled: true, CreatedAt: time.Now().UTC()}
-	return item, s.repo.SaveAPIKey(ctx, item)
+	now := time.Now().UTC()
+	item := repository.User{ID: newID(), Username: username, PasswordHash: hash, Role: role, Enabled: true, Credits: max(0, credits), Plan: joinList(plan, "free"), Route: joinList(route, "web"), CreatedAt: now, UpdatedAt: now}
+	return item, s.repo.SaveUser(ctx, item)
 }
 
-func (s *AuthService) Update(ctx context.Context, id string, name *string, enabled *bool, key *string, plan []string, route []string) (repository.APIKey, error) {
-	item, err := s.repo.APIKeyByID(ctx, id)
+func (s *AuthService) UpdateUser(ctx context.Context, id string, username *string, password *string, enabled *bool, role *string, credits *int, plan []string, route []string) (repository.User, error) {
+	item, err := s.repo.UserByID(ctx, id)
 	if err != nil {
-		return repository.APIKey{}, err
+		return repository.User{}, err
 	}
-	if item.Role != "user" {
-		return repository.APIKey{}, repository.ErrNotFound
-	}
-	if name != nil {
-		item.Name, err = s.availableName(ctx, *name, id)
-		if err != nil {
-			return repository.APIKey{}, err
+	if username != nil {
+		value := strings.TrimSpace(*username)
+		if len([]rune(value)) < 2 || len([]rune(value)) > 32 {
+			return repository.User{}, errors.New("用户名需要 2 到 32 个字符")
 		}
-	}
-	if key != nil {
-		if *key == "" || *key == s.adminKey {
-			return repository.APIKey{}, errors.New("请输入与管理员密钥不同的新密钥")
-		}
-		exists, err := s.repo.APIKeyExists(ctx, *key, id)
+		exists, err := s.repo.UsernameExists(ctx, value, id)
 		if err != nil {
-			return repository.APIKey{}, err
+			return repository.User{}, err
 		}
 		if exists {
-			return repository.APIKey{}, errors.New("这个专用密钥已经存在，请换一个新的密钥")
+			return repository.User{}, ErrUserExists
 		}
-		item.Key = *key
+		item.Username = value
+	}
+	if password != nil && *password != "" {
+		if len(*password) < 6 {
+			return repository.User{}, errors.New("密码至少需要 6 位")
+		}
+		hash, err := hashPassword(*password)
+		if err != nil {
+			return repository.User{}, err
+		}
+		item.PasswordHash = hash
 	}
 	if enabled != nil {
 		item.Enabled = *enabled
 	}
+	if role != nil && (*role == "admin" || *role == "user") {
+		item.Role = *role
+	}
+	if credits != nil {
+		item.Credits = max(0, *credits)
+	}
 	if len(plan) > 0 {
-		item.Plan = strings.Join(plan, ",")
+		item.Plan = joinList(plan, "free")
 	}
 	if len(route) > 0 {
-		item.Route = strings.Join(route, ",")
+		item.Route = joinList(route, "web")
 	}
+	item.UpdatedAt = time.Now().UTC()
+	return item, s.repo.SaveUser(ctx, item)
+}
+
+func (s *AuthService) DeleteUser(ctx context.Context, id string) error {
+	item, err := s.repo.UserByID(ctx, id)
+	if err != nil {
+		return err
+	}
+	if item.Role == "admin" {
+		users, err := s.repo.Users(ctx)
+		if err != nil {
+			return err
+		}
+		admins := 0
+		for _, user := range users {
+			if user.Role == "admin" {
+				admins++
+			}
+		}
+		if admins <= 1 {
+			return errors.New("至少需要保留一个管理员")
+		}
+	}
+	return s.repo.DeleteUser(ctx, id)
+}
+
+func (s *AuthService) ChangePassword(ctx context.Context, id string, oldPassword string, newPassword string) error {
+	item, err := s.repo.UserByID(ctx, id)
+	if err != nil {
+		return err
+	}
+	if !checkPassword(item.PasswordHash, oldPassword) {
+		return errors.New("原密码不正确")
+	}
+	if len(newPassword) < 6 {
+		return errors.New("新密码至少需要 6 位")
+	}
+	hash, err := hashPassword(newPassword)
+	if err != nil {
+		return err
+	}
+	item.PasswordHash, item.UpdatedAt = hash, time.Now().UTC()
+	return s.repo.SaveUser(ctx, item)
+}
+
+/* ---------- API Key ---------- */
+
+func (s *AuthService) APIKeys(ctx context.Context, userID string) ([]repository.APIKey, error) {
+	return s.repo.APIKeysByUser(ctx, userID)
+}
+
+func (s *AuthService) CreateAPIKey(ctx context.Context, user repository.User, name string, key string) (repository.APIKey, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		name = user.Username
+	}
+	// 名称在同类角色内全局唯一：重名时依次加序号，避免同名密钥互相覆盖。
+	base := name
+	for suffix := 2; ; suffix++ {
+		exists, err := s.repo.APIKeyNameExists(ctx, name, user.Role, "")
+		if err != nil {
+			return repository.APIKey{}, err
+		}
+		if !exists {
+			break
+		}
+		name = base + " " + strconv.Itoa(suffix)
+	}
+	if key == "" {
+		key = randomToken("sk-")
+	}
+	if s.adminKey != "" && key == s.adminKey {
+		return repository.APIKey{}, errors.New("这个密钥和管理员密钥冲突了，请换一个新的密钥")
+	}
+	used, err := s.repo.APIKeyExists(ctx, key, "")
+	if err != nil {
+		return repository.APIKey{}, err
+	}
+	if used {
+		return repository.APIKey{}, errors.New("这个密钥已经存在，请换一个新的密钥")
+	}
+	now := time.Now().UTC()
+	item := repository.APIKey{ID: newID(), UserID: user.ID, Name: name, Role: user.Role, Key: key, Plan: user.Plan, Route: user.Route, Enabled: true, CreatedAt: now}
+	return item, s.repo.SaveAPIKey(ctx, item)
+}
+
+func (s *AuthService) UpdateAPIKey(ctx context.Context, user repository.User, id string, name *string, enabled *bool) (repository.APIKey, error) {
+	item, err := s.repo.APIKeyByID(ctx, id)
+	if err != nil {
+		return repository.APIKey{}, err
+	}
+	if item.UserID != user.ID {
+		return repository.APIKey{}, repository.ErrNotFound
+	}
+	if name != nil && strings.TrimSpace(*name) != "" {
+		value := strings.TrimSpace(*name)
+		exists, err := s.repo.APIKeyNameExists(ctx, value, item.Role, item.ID)
+		if err != nil {
+			return repository.APIKey{}, err
+		}
+		if exists {
+			return repository.APIKey{}, errors.New("这个名称已经被其他密钥占用了")
+		}
+		item.Name = value
+	}
+	if enabled != nil {
+		item.Enabled = *enabled
+	}
+	item.Plan, item.Route, item.Role = user.Plan, user.Route, user.Role
 	err = s.repo.SaveAPIKey(ctx, item)
 	s.clearKeys()
 	return item, err
 }
 
-func (s *AuthService) Delete(ctx context.Context, id string) error {
+func (s *AuthService) DeleteAPIKey(ctx context.Context, user repository.User, id string) error {
 	item, err := s.repo.APIKeyByID(ctx, id)
 	if err != nil {
 		return err
 	}
-	if item.Role != "user" {
+	if item.UserID != user.ID {
 		return repository.ErrNotFound
 	}
 	err = s.repo.DeleteAPIKey(ctx, id)
@@ -165,23 +521,129 @@ func (s *AuthService) Delete(ctx context.Context, id string) error {
 	return err
 }
 
-func (s *AuthService) availableName(ctx context.Context, name string, excludeID string) (string, error) {
-	if name != "" {
-		exists, err := s.repo.APIKeyNameExists(ctx, name, "user", excludeID)
-		if err != nil {
-			return "", err
-		}
-		if exists {
-			return "", errors.New("这个名称已经在使用中了，换一个更容易区分的名称吧")
-		}
-		return name, nil
+/* ---------- 兑换码 ---------- */
+
+func (s *AuthService) RedeemCodes(ctx context.Context) ([]repository.RedeemCode, error) {
+	return s.repo.RedeemCodes(ctx)
+}
+
+func (s *AuthService) CreateRedeemCode(ctx context.Context, code string, credits int, maxUses int, note string, expiresAt *time.Time) (repository.RedeemCode, error) {
+	code = strings.ToUpper(strings.TrimSpace(code))
+	if code == "" {
+		code = randomRedeemCode()
 	}
-	name = "普通用户"
-	for suffix := 2; ; suffix++ {
-		exists, err := s.repo.APIKeyNameExists(ctx, name, "user", excludeID)
-		if err != nil || !exists {
-			return name, err
-		}
-		name = "普通用户 " + strconv.Itoa(suffix)
+	if credits <= 0 {
+		return repository.RedeemCode{}, errors.New("生图次数需要大于 0")
 	}
+	if maxUses <= 0 {
+		maxUses = 1
+	}
+	exists, err := s.repo.RedeemCodeExists(ctx, code)
+	if err != nil {
+		return repository.RedeemCode{}, err
+	}
+	if exists {
+		return repository.RedeemCode{}, errors.New("这个兑换码已经存在")
+	}
+	item := repository.RedeemCode{ID: newID(), Code: code, Credits: credits, MaxUses: maxUses, Enabled: true, Note: strings.TrimSpace(note), CreatedAt: time.Now().UTC(), ExpiresAt: expiresAt}
+	return item, s.repo.SaveRedeemCode(ctx, item)
+}
+
+func (s *AuthService) UpdateRedeemCode(ctx context.Context, id string, enabled *bool, maxUses *int, note *string, credits *int) (repository.RedeemCode, error) {
+	item, err := s.repo.RedeemCodeByID(ctx, id)
+	if err != nil {
+		return repository.RedeemCode{}, err
+	}
+	if enabled != nil {
+		item.Enabled = *enabled
+	}
+	if maxUses != nil && *maxUses >= item.UsedCount {
+		item.MaxUses = *maxUses
+	}
+	if note != nil {
+		item.Note = strings.TrimSpace(*note)
+	}
+	if credits != nil && *credits > 0 {
+		item.Credits = *credits
+	}
+	return item, s.repo.SaveRedeemCode(ctx, item)
+}
+
+func (s *AuthService) DeleteRedeemCode(ctx context.Context, id string) error {
+	return s.repo.DeleteRedeemCode(ctx, id)
+}
+
+func (s *AuthService) RedeemRecords(ctx context.Context, userID string) ([]repository.RedeemRecord, error) {
+	return s.repo.RedeemRecords(ctx, userID, 100)
+}
+
+// Redeem 兑换成功后返回用户最新次数，便于前端立即刷新。
+func (s *AuthService) Redeem(ctx context.Context, userID string, code string) (int, error) {
+	user, err := s.repo.UserByID(ctx, userID)
+	if err != nil {
+		return 0, err
+	}
+	code = strings.ToUpper(strings.TrimSpace(code))
+	if code == "" {
+		return user.Credits, errors.New("请输入兑换码")
+	}
+	_, err = s.repo.Redeem(ctx, code, user, time.Now().UTC())
+	if errors.Is(err, repository.ErrNotFound) {
+		return user.Credits, errors.New("兑换码不存在")
+	}
+	if err != nil {
+		return user.Credits, err
+	}
+	updated, err := s.repo.UserByID(ctx, userID)
+	if err != nil {
+		return user.Credits, err
+	}
+	return updated.Credits, nil
+}
+
+// ConsumeCredits 扣减生图次数；管理员不扣减。返回扣减后的剩余次数。
+func (s *AuthService) ConsumeCredits(ctx context.Context, identity Identity, amount int) (int, error) {
+	if identity.IsAdmin() || amount <= 0 {
+		return identity.Credits, nil
+	}
+	ok, err := s.repo.ConsumeCredits(ctx, identity.ID, amount)
+	if err != nil {
+		return identity.Credits, err
+	}
+	if !ok {
+		return identity.Credits, ErrNotEnoughCredit
+	}
+	user, err := s.repo.UserByID(ctx, identity.ID)
+	if err != nil {
+		return identity.Credits, err
+	}
+	return user.Credits, nil
+}
+
+func (s *AuthService) RefundCredits(ctx context.Context, identity Identity, amount int) {
+	if identity.IsAdmin() || amount <= 0 {
+		return
+	}
+	s.repo.AddCredits(ctx, identity.ID, amount)
+}
+
+func newID() string { return strings.ReplaceAll(uuid.NewString(), "-", "") }
+
+func joinList(values []string, fallback string) string {
+	cleaned := []string{}
+	for _, value := range values {
+		if value = strings.TrimSpace(value); value != "" {
+			cleaned = append(cleaned, value)
+		}
+	}
+	if len(cleaned) == 0 {
+		return fallback
+	}
+	return strings.Join(cleaned, ",")
+}
+
+func randomRedeemCode() string {
+	buf := make([]byte, 8)
+	rand.Read(buf)
+	return "G2A-" + strings.ToUpper(hex.EncodeToString(buf))
 }

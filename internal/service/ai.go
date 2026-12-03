@@ -77,6 +77,11 @@ type ImageError struct {
 
 func (e *ImageError) Error() string { return e.Err.Error() }
 
+// NewInsufficientCredits 把额度不足包装成 OpenAI 兼容的 402 错误。
+func NewInsufficientCredits(err error) *ImageError {
+	return &ImageError{Err: err, Status: http.StatusPaymentRequired, Type: "insufficient_quota", Code: "insufficient_credits"}
+}
+
 func NewAIService(accounts *AccountService, catalog *CatalogService, images *ImageService, logs *LogService, proxy *ProxyService, config *config.Config) *AIService {
 	return &AIService{accounts: accounts, catalog: catalog, images: images, logs: logs, proxy: proxy, config: config, cache: map[string]cachedProtocol{}}
 }

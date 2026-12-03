@@ -10,6 +10,7 @@ import (
 
 type APIKey struct {
 	ID         string    `gorm:"type:varchar(32);primaryKey"`
+	UserID     string    `gorm:"type:varchar(32);not null;default:'';index"`
 	Name       string    `gorm:"type:varchar(255);not null;uniqueIndex:api_key_role_name"`
 	Role       string    `gorm:"type:varchar(16);not null;uniqueIndex:api_key_role_name"`
 	Key        string    `gorm:"type:varchar(255);not null;uniqueIndex"`
@@ -40,6 +41,12 @@ func (r *Repository) TouchAPIKey(ctx context.Context, id string, usedAt time.Tim
 func (r *Repository) APIKeys(ctx context.Context, role string) ([]APIKey, error) {
 	var items []APIKey
 	err := r.db.WithContext(ctx).Where("role = ?", role).Order("created_at").Find(&items).Error
+	return items, err
+}
+
+func (r *Repository) APIKeysByUser(ctx context.Context, userID string) ([]APIKey, error) {
+	var items []APIKey
+	err := r.db.WithContext(ctx).Where("user_id = ?", userID).Order("created_at").Find(&items).Error
 	return items, err
 }
 

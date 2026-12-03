@@ -1354,6 +1354,10 @@ ui-model {
   justify-content: flex-start;
 }
 
+.chat-side-foot {
+  padding: 0 var(--space-2);
+}
+
 .chat-side-head {
   padding: 0 var(--space-2);
   color: var(--color-text-muted);

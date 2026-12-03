@@ -14,6 +14,7 @@ import (
 
 type Config struct {
 	APIKey         string          `yaml:"api-key" json:"-"`
+	Auth           AuthSettings    `yaml:"auth" json:"auth"`
 	DatabaseURL    string          `yaml:"-" json:"-"`
 	BaseURL        string          `yaml:"base_url" json:"base_url"`
 	Proxy          string          `yaml:"proxy" json:"proxy"`
@@ -36,6 +37,12 @@ type Config struct {
 
 // 未配置对外生图模型名称时使用的名称
 const defaultImageModelName = "gpt-image-2.6"
+
+type AuthSettings struct {
+	AllowRegister bool   `yaml:"allow_register" json:"allow_register"`
+	AdminUsername string `yaml:"admin_username" json:"-"`
+	AdminPassword string `yaml:"admin_password" json:"-"`
+}
 
 type AccountSettings struct {
 	RefreshIntervalMinute int  `yaml:"refresh_interval_minute" json:"refresh_interval_minute"`
@@ -99,7 +106,7 @@ func Load(path string) (*Config, error) {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	cfg := &Config{DefaultModel: "auto", ThinkingEffort: "auto", MaxUploadMB: 50, Port: "3000", Version: "0.0.0", path: path, raw: map[string]any{}, Account: AccountSettings{RefreshIntervalMinute: 5, AutoRemoveInvalid: true}, Image: ImageSettings{RetentionDays: 30, PollTimeoutSeconds: 300, PollIntervalSeconds: 5, PollInitialWaitSeconds: 10, AccountConcurrency: 3, AccountRetries: 2, CodexModel: "gpt-6-luna", CodexImageModel: "gpt-image-2.6", MinFreeMB: 500, Storage: ImageStorage{Mode: "local", WebDAVRootPath: "chatgpt2api/images"}}, Cache: CacheSettings{Enabled: true, TTLSeconds: 60, MaxEntries: 256, StreamCache: true, NormalizeMessages: true, DropAdjacentDuplicates: true}}
+	cfg := &Config{Auth: AuthSettings{AllowRegister: true, AdminUsername: "admin"}, DefaultModel: "auto", ThinkingEffort: "auto", MaxUploadMB: 50, Port: "3000", Version: "0.0.0", path: path, raw: map[string]any{}, Account: AccountSettings{RefreshIntervalMinute: 5, AutoRemoveInvalid: true}, Image: ImageSettings{RetentionDays: 30, PollTimeoutSeconds: 300, PollIntervalSeconds: 5, PollInitialWaitSeconds: 10, AccountConcurrency: 3, AccountRetries: 2, CodexModel: "gpt-6-luna", CodexImageModel: "gpt-image-2.6", MinFreeMB: 500, Storage: ImageStorage{Mode: "local", WebDAVRootPath: "chatgpt2api/images"}}, Cache: CacheSettings{Enabled: true, TTLSeconds: 60, MaxEntries: 256, StreamCache: true, NormalizeMessages: true, DropAdjacentDuplicates: true}}
 	if len(data) > 0 {
 		if err := yaml.Unmarshal(data, cfg); err != nil {
 			return nil, err
@@ -118,6 +125,12 @@ func Load(path string) (*Config, error) {
 	if value := os.Getenv("CHATGPT2API_AUTH_KEY"); value != "" {
 		cfg.APIKey = value
 	}
+	if value := os.Getenv("ADMIN_USERNAME"); value != "" {
+		cfg.Auth.AdminUsername = value
+	}
+	if value := os.Getenv("ADMIN_PASSWORD"); value != "" {
+		cfg.Auth.AdminPassword = value
+	}
 	if value := os.Getenv("PORT"); value != "" {
 		cfg.Port = value
 	}
@@ -131,9 +144,6 @@ func Load(path string) (*Config, error) {
 	}
 	if data, err := os.ReadFile("VERSION"); err == nil && strings.TrimSpace(string(data)) != "" {
 		cfg.Version = strings.TrimSpace(string(data))
-	}
-	if cfg.APIKey == "" {
-		return nil, errors.New("请先在 config.yaml 或 CHATGPT2API_AUTH_KEY 中设置管理员密钥")
 	}
 	return cfg, nil
 }
@@ -184,6 +194,20 @@ func (c *Config) Update(values map[string]any) (map[string]any, error) {
 			delete(values, field)
 		}
 	}
+	if value, ok := values["auth"]; ok {
+		// 只允许在面板里改开放注册，管理员初始账号仍以配置文件为准。
+		if incoming, ok := value.(map[string]any); ok {
+			previous, _ := c.raw["auth"].(map[string]any)
+			for _, key := range []string{"admin_username", "admin_password"} {
+				if _, exists := incoming[key]; exists {
+					continue
+				}
+				if old, ok := previous[key]; ok {
+					incoming[key] = old
+				}
+			}
+		}
+	}
 	if value, ok := values["image_storage"]; ok {
 		if storage, ok := value.(map[string]any); ok {
 			previous, _ := image["storage"].(map[string]any)
@@ -217,6 +241,8 @@ func (c *Config) Update(values map[string]any) (map[string]any, error) {
 	}
 	c.Proxy, c.BaseURL, c.SystemPrompt, c.DefaultModel, c.ThinkingEffort, c.Account, c.Image, c.ProxyRuntime, c.Cache = current.Proxy, current.BaseURL, current.SystemPrompt, current.DefaultModel, current.ThinkingEffort, current.Account, current.Image, current.ProxyRuntime, current.Cache
 	c.ImageModelName = current.ImageModelName
+	c.Auth.AllowRegister = current.Auth.AllowRegister
+	c.Auth.AdminUsername, c.Auth.AdminPassword = current.Auth.AdminUsername, current.Auth.AdminPassword
 	if current.MaxUploadMB > 0 {
 		c.MaxUploadMB = current.MaxUploadMB
 	}
@@ -249,6 +275,7 @@ func (c *Config) publicLocked() map[string]any {
 	storage["has_webdav_password"] = c.Image.Storage.WebDAVPassword != ""
 	delete(storage, "webdav_password")
 	result["image_storage"] = storage
+	result["auth"] = map[string]any{"allow_register": c.Auth.AllowRegister}
 	maskSecrets(result)
 	return result
 }

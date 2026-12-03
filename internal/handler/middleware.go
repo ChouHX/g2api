@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/basketikun/chatgpt2api/internal/config"
@@ -16,7 +17,11 @@ func Identity(auth *service.AuthService) gin.HandlerFunc {
 		}
 		identity, err := auth.Authenticate(c.Request.Context(), authorization, true)
 		if err != nil {
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"detail": gin.H{"error": service.ErrUnauthorized.Error()}})
+			message := service.ErrUnauthorized.Error()
+			if errors.Is(err, service.ErrSessionExpired) || errors.Is(err, service.ErrDisabled) {
+				message = err.Error()
+			}
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"detail": gin.H{"error": message}})
 			return
 		}
 		c.Set("identity", identity)

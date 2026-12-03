@@ -3,12 +3,12 @@
 ## 部署
 
 ```bash
-git clone git@github.com:basketikun/chatgpt2api.git
-cd chatgpt2api
+git clone git@github.com:ChouHX/g2api.git
+cd g2api
 cp config.example.yaml config.yaml
 ```
 
-编辑 `config.yaml` 设置 `api-key`（或通过 `.env` 的 `CHATGPT2API_AUTH_KEY` 覆盖），然后按需选择编排文件：
+在 `.env` 里设置初始管理员 `ADMIN_USERNAME` / `ADMIN_PASSWORD`（首次启动且数据库无管理员时创建），按需修改 `config.yaml` 的 `auth` 段，然后按需选择编排文件：
 
 | 文件 | 镜像来源 | WARP 代理 | 端口 |
 | --- | --- | --- | --- |

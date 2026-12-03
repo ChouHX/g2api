@@ -25,10 +25,31 @@ import (
 type AIHandler struct {
 	service *service.AIService
 	logs    *service.LogService
+	auth    *service.AuthService
 }
 
-func NewAIHandler(ai *service.AIService, logs *service.LogService) *AIHandler {
-	return &AIHandler{service: ai, logs: logs}
+func NewAIHandler(ai *service.AIService, logs *service.LogService, auth *service.AuthService) *AIHandler {
+	return &AIHandler{service: ai, logs: logs, auth: auth}
+}
+
+// generateImages 在调用上游前后统一处理生图次数：先按张数扣减，失败退回。
+func (h *AIHandler) generateImages(c *gin.Context, request service.ImageRequest, callLog *service.CallLog) ([]service.ImageResult, error) {
+	caller := identity(c)
+	amount := max(1, request.Count)
+	remaining, err := h.auth.ConsumeCredits(c.Request.Context(), caller, amount)
+	if err != nil {
+		if errors.Is(err, service.ErrNotEnoughCredit) {
+			return nil, service.NewInsufficientCredits(err)
+		}
+		return nil, err
+	}
+	callLog.Update(map[string]any{"credits_left": remaining})
+	results, err := h.service.Images(c.Request.Context(), request, callLog)
+	if err != nil {
+		h.auth.RefundCredits(c.Request.Context(), caller, amount)
+		return nil, err
+	}
+	return results, nil
 }
 func (h *AIHandler) RegisterRoutes(router *gin.RouterGroup) {
 	router.POST("/images/generations", h.images)
@@ -82,7 +103,7 @@ func (h *AIHandler) chat(c *gin.Context) {
 	if h.service.IsImageModel(model) || imageModalityRequested(body["modalities"]) {
 		id, created := service.NewID("chatcmpl-"), time.Now().Unix()
 		request := imageRequestFromMessages(messages, model, body, requestBaseURL(c))
-		results, err := h.service.Images(c.Request.Context(), request, callLog)
+		results, err := h.generateImages(c, request, callLog)
 		if err != nil {
 			writeImageError(c, err)
 			return
@@ -249,7 +270,7 @@ func (h *AIHandler) responses(c *gin.Context) {
 		id, created := service.NewID("resp_"), time.Now().Unix()
 		request := imageRequestFromMessages(messages, model, body, requestBaseURL(c))
 		request.ResponseFormat = "b64_json"
-		results, err := h.service.Images(c.Request.Context(), request, callLog)
+		results, err := h.generateImages(c, request, callLog)
 		if err != nil {
 			writeImageError(c, err)
 			return
@@ -482,7 +503,7 @@ func (h *AIHandler) images(c *gin.Context) {
 		summary = "图生图"
 	}
 	callLog := h.logs.NewCallLog(identity(c), c.Request.URL.Path, request.Model, summary, request.Prompt, time.Now())
-	results, err := h.service.Images(c.Request.Context(), request, callLog)
+	results, err := h.generateImages(c, request, callLog)
 	if err != nil {
 		writeImageError(c, err)
 		return

@@ -1,6 +1,6 @@
 services:
   app:
-    image: ghcr.io/basketikun/chatgpt2api:latest
+    image: ghcr.io/chouhx/g2api:latest
     container_name: chatgpt2api
     restart: unless-stopped
     ports:
@@ -9,5 +9,7 @@ services:
       - ./data:/app/data
       - ./config.yaml:/app/config.yaml
     environment:
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       CHATGPT2API_AUTH_KEY: ${CHATGPT2API_AUTH_KEY:-}
       DATABASE_URL: ${DATABASE_URL:-}
