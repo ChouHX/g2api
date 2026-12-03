@@ -1281,6 +1281,13 @@ ui-icon.login-logo {
   border-radius: var(--radius-panel);
 }
 
+/* 模型配置：按订阅等级勾选模型 */
+.model-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: var(--space-1) var(--space-4);
+}
+
 .search-input {
   width: 240px;
 }

@@ -1596,8 +1596,6 @@ Alpine.data("wallet", () => ({
 /* ---------- 页面：users（管理员） ---------- */
 Alpine.data("users", () => ({
   items: [],
-  models: [],
-  imageModel: "",
   loading: true,
   query: "",
   page: 1,
@@ -1605,7 +1603,7 @@ Alpine.data("users", () => ({
   form: { open: false, id: "", username: "", password: "", role: "user", credits: 0, plan: ["free"], route: ["web"], models: [], enabled: true, error: "", saving: false },
 
   async init() {
-    await Promise.all([this.load(), this.loadModels()]);
+    await this.load();
   },
 
   async load() {
@@ -1616,28 +1614,6 @@ Alpine.data("users", () => ({
     } finally {
       this.loading = false;
     }
-  },
-
-  /** 可分配模型取自服务端当前可用模型，生图模型固定排在最前。 */
-  async loadModels() {
-    try {
-      const result = await api("/v1/models");
-      const image = result.data.filter((item) => item.type === "image").map((item) => item.id);
-      const text = result.data.filter((item) => item.type !== "image").map((item) => item.id).sort();
-      this.models = [...image, ...text];
-      this.imageModel = image[0] ?? "";
-    } catch (error) {
-      toast(error.message);
-    }
-  },
-
-  /** 快捷设置：只开放生图，或放开全部模型。 */
-  onlyImage() {
-    this.form.models = this.imageModel ? [this.imageModel] : [];
-  },
-
-  allModels() {
-    this.form.models = [...this.models];
   },
 
   get filtered() {
@@ -1658,7 +1634,7 @@ Alpine.data("users", () => ({
       credits: item?.credits ?? 0,
       plan: item?.plan?.length ? item.plan : ["free"],
       route: item?.route?.length ? item.route : ["web"],
-      models: item ? item.models ?? [] : this.imageModel ? [this.imageModel] : [],
+      models: item?.models ?? [],
       enabled: item?.enabled ?? true,
       error: "",
       saving: false,
@@ -1668,7 +1644,7 @@ Alpine.data("users", () => ({
   async save() {
     this.form.saving = true;
     try {
-      const body = { username: this.form.username, role: this.form.role, credits: Number(this.form.credits) || 0, plan: this.form.plan, route: this.form.route, models: this.form.role === "admin" ? [] : this.form.models, enabled: this.form.enabled };
+      const body = { username: this.form.username, role: this.form.role, credits: Number(this.form.credits) || 0, plan: this.form.plan, route: this.form.route, enabled: this.form.enabled };
       if (this.form.password) body.password = this.form.password;
       if (this.form.id) await api(`/api/users/${this.form.id}`, { method: "POST", body });
       else await api("/api/users", { method: "POST", body: { ...body, password: this.form.password } });
@@ -1697,6 +1673,84 @@ Alpine.data("users", () => ({
       await this.load();
     } catch (error) {
       toast(error.message);
+    }
+  },
+}));
+
+/* ---------- 页面：models（按订阅等级配置可用模型） ---------- */
+Alpine.data("models", () => ({
+  available: [],
+  plans: [],
+  defaults: { models: [] },
+  saved: "",
+  saving: false,
+
+  async init() {
+    await this.load();
+  },
+
+  async load() {
+    try {
+      const [catalog, policy] = await Promise.all([api("/v1/models"), api("/api/model-policy")]);
+      this.available = catalog.data.map((item) => item.id);
+      this.plans = Object.entries(policy.policy.plan_models ?? {}).map(([plan, models]) => ({ plan, models: [...models] }));
+      this.defaults = { models: [...(policy.policy.default ?? [])] };
+      this.saved = this.snapshot();
+    } catch (error) {
+      toast(error.message);
+    }
+  },
+
+  snapshot() {
+    return JSON.stringify({ plans: this.plans, defaults: this.defaults.models });
+  },
+
+  get dirty() {
+    return this.saved !== "" && this.snapshot() !== this.saved;
+  },
+
+  undo() {
+    this.load();
+  },
+
+  addPlan() {
+    this.plans.push({ plan: "", models: [] });
+  },
+
+  removePlan(index) {
+    this.plans.splice(index, 1);
+  },
+
+  toggleModel(item, model, checked) {
+    item.models = checked ? [...new Set([...item.models, model])] : item.models.filter((value) => value !== model);
+  },
+
+  onlyImage(item) {
+    item.models = this.available.filter((model) => model.includes("image"));
+  },
+
+  allModels(item) {
+    item.models = [...this.available];
+  },
+
+  async save() {
+    const planModels = {};
+    for (const item of this.plans) {
+      const plan = item.plan.trim();
+      if (!plan) continue;
+      planModels[plan] = item.models;
+    }
+    this.saving = true;
+    try {
+      const { policy } = await api("/api/model-policy", { method: "POST", body: { plan_models: planModels, default: this.defaults.models } });
+      this.plans = Object.entries(policy.plan_models ?? {}).map(([plan, models]) => ({ plan, models: [...models] }));
+      this.defaults = { models: [...(policy.default ?? [])] };
+      this.saved = this.snapshot();
+      toast("模型策略已保存，立即生效", "success");
+    } catch (error) {
+      toast(error.message);
+    } finally {
+      this.saving = false;
     }
   },
 }));
@@ -2249,6 +2303,7 @@ const routes = {
   "/keys": { page: "keys" },
   "/accounts": { page: "accounts", role: ADMIN },
   "/users": { page: "users", role: ADMIN },
+  "/models": { page: "models", role: ADMIN },
   "/redeem": { page: "redeem", role: ADMIN },
   "/gallery": { page: "gallery", role: ADMIN },
   "/logs": { page: "logs", role: ADMIN },
@@ -2273,6 +2328,7 @@ const adminNav = [
   { path: "/overview", label: "概览", icon: "layout-dashboard" },
   { path: "/accounts", label: "号池", icon: "users-round" },
   { path: "/users", label: "用户", icon: "users" },
+  { path: "/models", label: "模型配置", icon: "layers" },
   { path: "/redeem", label: "兑换码", icon: "ticket" },
   { path: "/gallery", label: "图库", icon: "images" },
   { path: "/logs", label: "日志", icon: "scroll-text" },

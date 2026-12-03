@@ -9,19 +9,17 @@ import (
 )
 
 type User struct {
-	ID           string `gorm:"type:varchar(32);primaryKey"`
-	Username     string `gorm:"type:varchar(64);not null;uniqueIndex"`
-	PasswordHash string `gorm:"type:varchar(255);not null"`
-	Role         string `gorm:"type:varchar(16);not null;default:user"`
-	Enabled      bool   `gorm:"not null;default:true"`
-	Credits      int    `gorm:"not null;default:0"`
-	Plan         string `gorm:"type:varchar(32);not null;default:free"`
-	Route        string `gorm:"type:varchar(32);not null;default:web"`
-	// Models 为可使用的模型白名单，逗号分隔；空字符串表示不限制（管理员默认）。
-	Models      string    `gorm:"type:text;not null;default:''"`
-	CreatedAt   time.Time `gorm:"not null"`
-	UpdatedAt   time.Time `gorm:"not null"`
-	LastLoginAt *time.Time
+	ID           string    `gorm:"type:varchar(32);primaryKey"`
+	Username     string    `gorm:"type:varchar(64);not null;uniqueIndex"`
+	PasswordHash string    `gorm:"type:varchar(255);not null"`
+	Role         string    `gorm:"type:varchar(16);not null;default:user"`
+	Enabled      bool      `gorm:"not null;default:true"`
+	Credits      int       `gorm:"not null;default:0"`
+	Plan         string    `gorm:"type:varchar(32);not null;default:free"`
+	Route        string    `gorm:"type:varchar(32);not null;default:web"`
+	CreatedAt    time.Time `gorm:"not null"`
+	UpdatedAt    time.Time `gorm:"not null"`
+	LastLoginAt  *time.Time
 }
 
 func (User) TableName() string { return "users" }

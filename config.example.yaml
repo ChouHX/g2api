@@ -10,9 +10,24 @@ auth:
   admin_username: admin
   # 初始管理员密码，留空则沿用 api-key，都没有时随机生成并打印到日志
   admin_password: ""
-  # 新用户默认可用的模型（逗号分隔），留空表示只开放生图模型；
-  # 单个账号可在「用户」页单独调整，管理员始终不限制
-  default_user_models: ""
+
+# 按订阅等级配置可用模型（可在面板「模型配置」页修改）
+# 用户属于多个等级时取并集；都不匹配时使用 default；default 也为空则只开放生图模型；管理员始终不限制
+models:
+  plan_models:
+    free:
+      - gpt-image-2.6
+    plus:
+      - gpt-image-2.6
+      - gpt-6
+    team:
+      - gpt-image-2.6
+      - gpt-6
+    pro:
+      - gpt-image-2.6
+      - gpt-6
+  default:
+    - gpt-image-2.6
 
 # 全局代理地址，留空表示不启用（支持 HTTP/HTTPS/SOCKS5 等）
 proxy: ""

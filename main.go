@@ -7,7 +7,6 @@ import (
 	"net"
 	"net/http"
 	"os/signal"
-	"strings"
 	"syscall"
 	"time"
 
@@ -17,17 +16,6 @@ import (
 	"github.com/basketikun/chatgpt2api/internal/service"
 	"github.com/gin-gonic/gin"
 )
-
-// splitModels 把配置里的逗号分隔模型名拆成切片。
-func splitModels(value string) []string {
-	items := []string{}
-	for _, item := range strings.Split(value, ",") {
-		if item = strings.TrimSpace(item); item != "" {
-			items = append(items, item)
-		}
-	}
-	return items
-}
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -50,15 +38,16 @@ func main() {
 	aiService := service.NewAIService(accountService, catalogService, imageService, logService, proxyService, cfg)
 	audioService := service.NewAudioService(accountService, logService, proxyService, cfg)
 	authService := service.NewAuthService(repo, cfg.APIKey)
-	defaultModels := splitModels(cfg.Auth.DefaultUserModels)
-	if len(defaultModels) == 0 {
-		// 未配置时普通用户默认只开放生图模型
-		defaultModels = []string{cfg.ImageModelName}
-	}
-	authService.SetDefaultModels(defaultModels)
-	if err := authService.NormalizeUserModels(ctx); err != nil {
-		log.Fatal(err)
-	}
+	// 模型策略按订阅等级全局生效，配置改动即时生效（每次鉴权都会读取最新配置）。
+	authService.SetModelPolicy(cfg.ImageModelName, cfg.ModelsForPlans)
+	authService.SetModelPolicyStore(func() service.ModelPolicy {
+		return service.ModelPolicy{PlanModels: cfg.Models.PlanModels, Default: cfg.Models.Default}
+	}, func(policy service.ModelPolicy) (service.ModelPolicy, error) {
+		if _, err := cfg.UpdateModelPolicy(policy.PlanModels, policy.Default); err != nil {
+			return service.ModelPolicy{}, err
+		}
+		return service.ModelPolicy{PlanModels: cfg.Models.PlanModels, Default: cfg.Models.Default}, nil
+	})
 	if created, generated, err := authService.EnsureBootstrap(ctx, cfg.Auth.AdminUsername, cfg.Auth.AdminPassword); err != nil {
 		log.Fatal(err)
 	} else if created {

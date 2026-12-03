@@ -26,6 +26,7 @@ type Config struct {
 	Image          ImageSettings   `yaml:"image" json:"image"`
 	ProxyRuntime   ProxyRuntime    `yaml:"proxy_runtime" json:"proxy_runtime"`
 	Cache          CacheSettings   `yaml:"chat_completion_cache" json:"chat_completion_cache"`
+	Models         ModelSettings   `yaml:"models" json:"models"`
 	MaxUploadMB    int64           `yaml:"max_upload_mb" json:"max_upload_mb"`
 	Port           string          `yaml:"-" json:"-"`
 	Bind           string          `yaml:"-" json:"-"`
@@ -42,8 +43,37 @@ type AuthSettings struct {
 	AllowRegister bool   `yaml:"allow_register" json:"allow_register"`
 	AdminUsername string `yaml:"admin_username" json:"-"`
 	AdminPassword string `yaml:"admin_password" json:"-"`
-	// DefaultUserModels 新用户默认可用的模型（逗号分隔），留空表示只开放生图模型。
-	DefaultUserModels string `yaml:"default_user_models" json:"default_user_models"`
+}
+
+// ModelSettings 按订阅等级配置可用模型；管理员始终不限制。
+// 用户不属于任何已配置等级时使用 Default，两者都为空则只开放生图模型。
+type ModelSettings struct {
+	PlanModels map[string][]string `yaml:"plan_models" json:"plan_models"`
+	Default    []string            `yaml:"default" json:"default"`
+}
+
+// ModelPolicyFor 返回某组订阅等级可用的模型（各等级取并集）。
+func (m ModelSettings) ModelPolicyFor(plans []string, imageModel string) []string {
+	union := []string{}
+	seen := map[string]bool{}
+	add := func(items []string) {
+		for _, item := range items {
+			if item = strings.TrimSpace(item); item != "" && !seen[item] {
+				seen[item] = true
+				union = append(union, item)
+			}
+		}
+	}
+	for _, plan := range plans {
+		add(m.PlanModels[strings.TrimSpace(plan)])
+	}
+	if len(union) == 0 {
+		add(m.Default)
+	}
+	if len(union) == 0 && imageModel != "" {
+		union = append(union, imageModel)
+	}
+	return union
 }
 
 type AccountSettings struct {
@@ -165,6 +195,53 @@ func validateBind(value string) error {
 	return nil
 }
 
+// ModelsForPlans 按订阅等级解析可用模型，读配置时加读锁，避免与面板保存并发。
+func (c *Config) ModelsForPlans(plans []string) []string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.Models.ModelPolicyFor(plans, c.ImageModelName)
+}
+
+// UpdateModelPolicy 保存按订阅等级配置的模型策略，并立即生效。
+func (c *Config) UpdateModelPolicy(planModels map[string][]string, fallback []string) (map[string]any, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	cleaned := map[string][]string{}
+	for plan, models := range planModels {
+		plan = strings.TrimSpace(plan)
+		if plan == "" {
+			continue
+		}
+		cleaned[plan] = cleanModels(models)
+	}
+	c.raw["models"] = map[string]any{"plan_models": cleaned, "default": cleanModels(fallback)}
+	data, err := yaml.Marshal(c.raw)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(c.path, data, 0600); err != nil {
+		return nil, err
+	}
+	var current Config
+	if err := yaml.Unmarshal(data, &current); err != nil {
+		return nil, err
+	}
+	c.Models = current.Models
+	return c.publicLocked(), nil
+}
+
+func cleanModels(models []string) []string {
+	result := []string{}
+	seen := map[string]bool{}
+	for _, item := range models {
+		if item = strings.TrimSpace(item); item != "" && !seen[item] {
+			seen[item] = true
+			result = append(result, item)
+		}
+	}
+	return result
+}
+
 func (c *Config) Public() map[string]any {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -244,7 +321,7 @@ func (c *Config) Update(values map[string]any) (map[string]any, error) {
 	c.Proxy, c.BaseURL, c.SystemPrompt, c.DefaultModel, c.ThinkingEffort, c.Account, c.Image, c.ProxyRuntime, c.Cache = current.Proxy, current.BaseURL, current.SystemPrompt, current.DefaultModel, current.ThinkingEffort, current.Account, current.Image, current.ProxyRuntime, current.Cache
 	c.ImageModelName = current.ImageModelName
 	c.Auth.AllowRegister = current.Auth.AllowRegister
-	c.Auth.DefaultUserModels = current.Auth.DefaultUserModels
+	c.Models = current.Models
 	c.Auth.AdminUsername, c.Auth.AdminPassword = current.Auth.AdminUsername, current.Auth.AdminPassword
 	if current.MaxUploadMB > 0 {
 		c.MaxUploadMB = current.MaxUploadMB
@@ -278,7 +355,8 @@ func (c *Config) publicLocked() map[string]any {
 	storage["has_webdav_password"] = c.Image.Storage.WebDAVPassword != ""
 	delete(storage, "webdav_password")
 	result["image_storage"] = storage
-	result["auth"] = map[string]any{"allow_register": c.Auth.AllowRegister, "default_user_models": c.Auth.DefaultUserModels}
+	result["auth"] = map[string]any{"allow_register": c.Auth.AllowRegister}
+	result["models"] = map[string]any{"plan_models": c.Models.PlanModels, "default": c.Models.Default}
 	maskSecrets(result)
 	return result
 }

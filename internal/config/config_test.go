@@ -66,3 +66,52 @@ func TestUpdateAuthKeepsAdminCredentials(t *testing.T) {
 		t.Fatal("allow_register should stay false")
 	}
 }
+
+func TestModelPolicyFor(t *testing.T) {
+	settings := ModelSettings{
+		PlanModels: map[string][]string{"free": {"gpt-image-2.6"}, "pro": {"gpt-image-2.6", "gpt-6"}},
+		Default:    []string{"gpt-image-2.6"},
+	}
+	if got := settings.ModelPolicyFor([]string{"free"}, "gpt-image-2.6"); len(got) != 1 || got[0] != "gpt-image-2.6" {
+		t.Fatalf("free plan = %#v", got)
+	}
+	if got := settings.ModelPolicyFor([]string{"pro"}, "gpt-image-2.6"); len(got) != 2 {
+		t.Fatalf("pro plan = %#v", got)
+	}
+	// 多等级取并集
+	if got := settings.ModelPolicyFor([]string{"free", "pro"}, "gpt-image-2.6"); len(got) != 2 {
+		t.Fatalf("union = %#v", got)
+	}
+	// 未知等级回落到默认，默认为空时只开放生图
+	if got := settings.ModelPolicyFor([]string{"unknown"}, "gpt-image-2.6"); len(got) != 1 || got[0] != "gpt-image-2.6" {
+		t.Fatalf("fallback = %#v", got)
+	}
+	empty := ModelSettings{}
+	if got := empty.ModelPolicyFor(nil, "gpt-image-2.6"); len(got) != 1 || got[0] != "gpt-image-2.6" {
+		t.Fatalf("empty = %#v", got)
+	}
+}
+
+func TestUpdateModelPolicy(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy, err := cfg.UpdateModelPolicy(map[string][]string{" free ": {" gpt-image-2.6 ", "gpt-image-2.6"}}, []string{"gpt-image-2.6"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	models := policy["models"].(map[string]any)
+	plans := models["plan_models"].(map[string][]string)
+	if len(plans["free"]) != 1 {
+		t.Fatalf("got plans %#v", plans)
+	}
+	reloaded, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reloaded.ModelsForPlans([]string{"free"}); len(got) != 1 || got[0] != "gpt-image-2.6" {
+		t.Fatalf("reloaded = %#v", got)
+	}
+}

@@ -77,7 +77,10 @@ func TestConsumeAndRedeemCredits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	identity := userIdentity(user, "")
+	identity, err := auth.IdentityByUser(ctx, user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := auth.ConsumeCredits(ctx, identity, 1); err != ErrNotEnoughCredit {
 		t.Fatalf("got %v, want ErrNotEnoughCredit", err)
 	}
@@ -183,20 +186,31 @@ func TestLegacyAPIKeyStaysUnlimited(t *testing.T) {
 	}
 }
 
-func TestModelAllowList(t *testing.T) {
+func TestModelPolicyByPlan(t *testing.T) {
 	auth, _ := newAuthFixture(t)
 	ctx := context.Background()
-	auth.SetDefaultModels([]string{"gpt-image-2.6"})
+	auth.SetModelPolicy("gpt-image-2.6", func(plans []string) []string {
+		models := []string{"gpt-image-2.6"}
+		for _, plan := range plans {
+			if plan == "pro" {
+				models = append(models, "gpt-6")
+			}
+		}
+		return models
+	})
 	_, user, err := auth.Register(ctx, "dave", "secret123")
 	if err != nil {
 		t.Fatal(err)
 	}
-	identity := userIdentity(user, "")
+	identity, err := auth.IdentityByUser(ctx, user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !identity.AllowsModel("gpt-image-2.6") {
-		t.Fatal("default image model should be allowed")
+		t.Fatal("free plan should allow image model")
 	}
 	if identity.AllowsModel("gpt-6") {
-		t.Fatal("text model should be denied by default")
+		t.Fatal("free plan should deny text model")
 	}
 	if caps := identity.Capabilities("gpt-image-2.6"); caps["text"] || caps["audio"] || !caps["image"] {
 		t.Fatalf("got capabilities %#v", caps)
@@ -205,26 +219,50 @@ func TestModelAllowList(t *testing.T) {
 		t.Fatalf("got filtered models %#v", got)
 	}
 
-	// 管理员放开对话模型后，能力同步变化
-	all := []string{"gpt-image-2.6", "gpt-6"}
-	updated, err := auth.UpdateUser(ctx, user.ID, nil, nil, nil, nil, nil, nil, nil, all)
+	// 升级订阅等级后策略立刻变化，无需改用户自身
+	if _, err := auth.UpdateUser(ctx, user.ID, nil, nil, nil, nil, nil, []string{"pro"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	identity, err = auth.IdentityByUser(ctx, user.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	identity = userIdentity(updated, "")
 	if !identity.AllowsModel("gpt-6") {
-		t.Fatal("explicitly allowed model should pass")
+		t.Fatal("pro plan should allow text model")
 	}
 	if caps := identity.Capabilities("gpt-image-2.6"); !caps["text"] {
 		t.Fatalf("text capability should be enabled: %#v", caps)
 	}
 
-	// 管理员账号不受限制
-	admin, err := auth.CreateUser(ctx, "root2", "secret123", "admin", 0, nil, nil, nil)
+	// 管理员账号不受策略限制
+	admin, err := auth.CreateUser(ctx, "root2", "secret123", "admin", 0, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !userIdentity(admin, "").AllowsModel("anything") {
+	adminIdentity, err := auth.IdentityByUser(ctx, admin.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !adminIdentity.AllowsModel("anything") {
 		t.Fatal("admin should not be limited")
+	}
+}
+
+func TestModelPolicyStore(t *testing.T) {
+	auth, _ := newAuthFixture(t)
+	policy := ModelPolicy{PlanModels: map[string][]string{"free": {"gpt-image-2.6"}}, Default: []string{"gpt-image-2.6"}}
+	auth.SetModelPolicyStore(func() ModelPolicy { return policy }, func(next ModelPolicy) (ModelPolicy, error) {
+		policy = next
+		return next, nil
+	})
+	if got := auth.ModelPolicy(); len(got.PlanModels["free"]) != 1 {
+		t.Fatalf("got policy %#v", got)
+	}
+	saved, err := auth.SaveModelPolicy(map[string][]string{"pro": {"gpt-image-2.6", "gpt-6"}}, []string{"gpt-image-2.6"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(saved.PlanModels["pro"]) != 2 {
+		t.Fatalf("got saved policy %#v", saved)
 	}
 }

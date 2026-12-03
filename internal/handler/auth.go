@@ -43,6 +43,8 @@ func (h *AuthHandler) RegisterRoutes(router *gin.RouterGroup) {
 
 func (h *AuthHandler) RegisterAdminRoutes(router *gin.RouterGroup) {
 	router.GET("/users", h.listUsers)
+	router.GET("/model-policy", h.modelPolicy)
+	router.POST("/model-policy", h.saveModelPolicy)
 	router.POST("/users", h.createUser)
 	router.POST("/users/:userID", h.updateUser)
 	router.DELETE("/users/:userID", h.deleteUser)
@@ -217,9 +219,36 @@ func (h *AuthHandler) listUsers(c *gin.Context) {
 	items, err := h.service.Users(c.Request.Context())
 	result := make([]UserResponse, 0, len(items))
 	for _, item := range items {
-		result = append(result, toUserResponse(item))
+		result = append(result, h.userResponse(item))
 	}
 	writeResult(c, gin.H{"items": result}, err)
+}
+
+// userResponse 附带按订阅等级解析出的可用模型，便于页面直接展示。
+func (h *AuthHandler) userResponse(item repository.User) UserResponse {
+	response := toUserResponse(item)
+	if item.Role != "admin" {
+		response.Models = h.service.ModelsForPlans(splitList(item.Plan))
+	}
+	return response
+}
+
+func (h *AuthHandler) modelPolicy(c *gin.Context) {
+	writeResult(c, gin.H{"policy": h.service.ModelPolicy()}, nil)
+}
+
+func (h *AuthHandler) saveModelPolicy(c *gin.Context) {
+	var body ModelPolicyRequest
+	if err := c.ShouldBindJSON(&body); err != nil {
+		writeError(c, http.StatusBadRequest, errors.New("请求体不是合法的 JSON"))
+		return
+	}
+	policy, err := h.service.SaveModelPolicy(body.PlanModels, body.Default)
+	if err != nil {
+		writeError(c, http.StatusBadRequest, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"policy": policy})
 }
 
 func (h *AuthHandler) createUser(c *gin.Context) {
@@ -228,12 +257,12 @@ func (h *AuthHandler) createUser(c *gin.Context) {
 		writeError(c, http.StatusBadRequest, errors.New("请输入用户名和密码"))
 		return
 	}
-	item, err := h.service.CreateUser(c.Request.Context(), body.Username, body.Password, body.Role, body.Credits, body.Plan, body.Route, body.Models)
+	item, err := h.service.CreateUser(c.Request.Context(), body.Username, body.Password, body.Role, body.Credits, body.Plan, body.Route)
 	if err != nil {
 		writeError(c, http.StatusBadRequest, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"item": toUserResponse(item)})
+	c.JSON(http.StatusOK, gin.H{"item": h.userResponse(item)})
 }
 
 func (h *AuthHandler) updateUser(c *gin.Context) {
@@ -242,7 +271,7 @@ func (h *AuthHandler) updateUser(c *gin.Context) {
 		writeError(c, http.StatusBadRequest, errors.New("还没有检测到改动，请修改后再保存"))
 		return
 	}
-	item, err := h.service.UpdateUser(c.Request.Context(), c.Param("userID"), body.Username, body.Password, body.Enabled, body.Role, body.Credits, body.Plan, body.Route, body.Models)
+	item, err := h.service.UpdateUser(c.Request.Context(), c.Param("userID"), body.Username, body.Password, body.Enabled, body.Role, body.Credits, body.Plan, body.Route)
 	if errors.Is(err, repository.ErrNotFound) {
 		writeError(c, http.StatusNotFound, errors.New("这个用户不存在，可能已经被删除"))
 		return
@@ -251,7 +280,7 @@ func (h *AuthHandler) updateUser(c *gin.Context) {
 		writeError(c, http.StatusBadRequest, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"item": toUserResponse(item)})
+	c.JSON(http.StatusOK, gin.H{"item": h.userResponse(item)})
 }
 
 func (h *AuthHandler) deleteUser(c *gin.Context) {
@@ -323,7 +352,7 @@ func bearerToken(authorization string) string {
 }
 
 func toUserResponse(item repository.User) UserResponse {
-	return UserResponse{ID: item.ID, Username: item.Username, Role: item.Role, Enabled: item.Enabled, Credits: item.Credits, Plan: splitList(item.Plan), Route: splitList(item.Route), Models: splitList(item.Models), CreatedAt: item.CreatedAt, LastLoginAt: item.LastLoginAt}
+	return UserResponse{ID: item.ID, Username: item.Username, Role: item.Role, Enabled: item.Enabled, Credits: item.Credits, Plan: splitList(item.Plan), Route: splitList(item.Route), CreatedAt: item.CreatedAt, LastLoginAt: item.LastLoginAt}
 }
 
 func toAPIKeyResponse(item repository.APIKey) APIKeyResponse {
@@ -391,7 +420,6 @@ type CreateUserRequest struct {
 	Credits  int      `json:"credits"`
 	Plan     []string `json:"plan"`
 	Route    []string `json:"route"`
-	Models   []string `json:"models"`
 }
 
 type UpdateUserRequest struct {
@@ -402,7 +430,11 @@ type UpdateUserRequest struct {
 	Credits  *int     `json:"credits"`
 	Plan     []string `json:"plan"`
 	Route    []string `json:"route"`
-	Models   []string `json:"models"`
+}
+
+type ModelPolicyRequest struct {
+	PlanModels map[string][]string `json:"plan_models"`
+	Default    []string            `json:"default"`
 }
 
 type CreateRedeemCodeRequest struct {

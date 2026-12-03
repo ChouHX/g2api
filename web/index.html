@@ -1149,7 +1149,7 @@
                     <span class="text-subtle" x-show="item.role === 'admin'">不限制</span>
                     <span class="row row-xs row-wrap" x-show="item.role !== 'admin'">
                       <template x-for="model in (item.models ?? [])" :key="model"><span class="badge badge-sm badge-soft mono" x-text="model"></span></template>
-                      <span class="text-subtle" x-show="!(item.models ?? []).length">仅生图</span>
+                      <span class="text-subtle" x-show="!(item.models ?? []).length">未配置</span>
                     </span>
                   </td>
                   <td class="text-right num" x-text="$num(item.credits)"></td>
@@ -1202,16 +1202,12 @@
             <ui-select class="block" multiple aria-label="线路" x-model="form.route"><option value="web">Web</option><option value="codex">Codex</option></ui-select>
           </div>
           <div class="field" x-show="form.role !== 'admin'">
-            <span class="row row-xs">
-              <span class="field-label">可用模型<span class="tooltip tooltip-right field-help" data-tip="只勾选生图模型时，该账号只能用图片接口；勾选对话模型后才会开放对话与语音。"><ui-icon name="info" class="icon-sm"></ui-icon></span></span>
-              <span class="spacer"></span>
-              <button type="button" class="btn btn-ghost btn-xs" @click="onlyImage()">仅生图</button>
-              <button type="button" class="btn btn-ghost btn-xs" @click="allModels()">全部</button>
-            </span>
-            <ui-select class="block" multiple aria-label="可用模型" x-model="form.models">
-              <template x-for="model in models" :key="model"><option :value="model" x-text="model"></option></template>
-            </ui-select>
-            <span class="text-xs text-muted" x-show="!models.length">暂时读不到模型列表，保存后可在模型列表刷新后再设置</span>
+            <span class="field-label">可用模型<span class="tooltip tooltip-right field-help" data-tip="由「模型配置」按订阅等级统一决定，这里只做展示。"><ui-icon name="info" class="icon-sm"></ui-icon></span></span>
+            <div class="tile row row-xs row-wrap">
+              <template x-for="model in form.models" :key="model"><span class="badge badge-sm badge-soft mono" x-text="model"></span></template>
+              <span class="text-xs text-muted" x-show="!form.models.length">当前订阅等级未配置模型，回落到默认策略</span>
+            </div>
+            <span class="text-xs text-muted">在 <a class="link" href="/models">模型配置</a> 中按订阅等级调整</span>
           </div>
           <div class="modal-action">
             <button type="button" class="btn btn-sm" @click="form.open = false">取消</button>
@@ -1220,6 +1216,78 @@
         </form>
         <form method="dialog" class="modal-backdrop"><button>关闭</button></form>
       </dialog>
+    </div>
+  </template>
+
+  <template id="page-models">
+    <div class="page" x-data="models">
+      <div class="page-head">
+        <h1 class="title-page">模型配置</h1>
+        <div class="row">
+          <button type="button" class="btn btn-ghost btn-sm btn-square tooltip tooltip-left" data-tip="撤销未保存的修改" aria-label="撤销未保存的修改" :disabled="!dirty" @click="undo()"><ui-icon name="rotate-ccw" class="icon-sm"></ui-icon></button>
+          <button type="button" class="btn btn-sm btn-primary" :disabled="saving || !dirty" @click="save()"><span class="loading loading-spinner loading-xs" x-show="saving"></span>保存</button>
+        </div>
+      </div>
+
+      <div class="vstack vstack-lg">
+        <div role="alert" class="alert alert-info alert-soft">
+          <ui-icon name="info"></ui-icon>
+          <span>按订阅等级统一限制可用模型：同一等级的所有账号共享这份配置，管理员始终不限制。用户同时属于多个等级时取并集，都不匹配时使用下方默认策略。</span>
+        </div>
+
+        <section class="vstack vstack-md">
+          <div class="row">
+            <h2 class="title-section">订阅等级</h2>
+            <span class="spacer"></span>
+            <button type="button" class="btn btn-sm" @click="addPlan()"><ui-icon name="plus" class="icon-sm"></ui-icon>新增等级</button>
+          </div>
+
+          <template x-for="(item, index) in plans" :key="item.plan">
+            <div class="panel vstack vstack-sm">
+              <div class="row">
+                <input class="input input-sm mono" style="width: 160px" x-model="item.plan" aria-label="订阅等级名称" placeholder="free / plus / team / pro">
+                <span class="spacer"></span>
+                <button type="button" class="btn btn-ghost btn-sm btn-square tooltip text-danger" data-tip="删除该等级" aria-label="删除该等级" @click="removePlan(index)"><ui-icon name="trash-2" class="icon-sm"></ui-icon></button>
+              </div>
+              <div class="row row-xs row-wrap">
+                <button type="button" class="btn btn-ghost btn-xs" @click="onlyImage(item)">仅生图</button>
+                <button type="button" class="btn btn-ghost btn-xs" @click="allModels(item)">全部模型</button>
+                <span class="text-xs text-muted" x-text="'已选 ' + item.models.length + ' 个'"></span>
+              </div>
+              <div class="model-grid">
+                <template x-for="model in available" :key="model">
+                  <label class="check-row">
+                    <input type="checkbox" class="checkbox checkbox-sm" :checked="item.models.includes(model)" @change="toggleModel(item, model, $event.target.checked)">
+                    <span class="mono" x-text="model"></span>
+                  </label>
+                </template>
+              </div>
+              <div class="empty" x-show="!available.length"><ui-icon name="list-tree"></ui-icon>暂时读不到可用模型</div>
+            </div>
+          </template>
+
+          <div class="empty" x-show="!plans.length"><ui-icon name="layers"></ui-icon>还没有配置订阅等级，用户将使用默认策略</div>
+        </section>
+
+        <section class="panel vstack vstack-sm">
+          <div class="row">
+            <h2 class="title-section">默认策略</h2>
+            <span class="tooltip tooltip-right field-help" data-tip="用户所属等级都没有配置模型时使用；默认策略也为空时只开放生图模型。"><ui-icon name="info" class="icon-sm"></ui-icon></span>
+            <span class="spacer"></span>
+            <button type="button" class="btn btn-ghost btn-xs" @click="onlyImage(defaults)">仅生图</button>
+            <button type="button" class="btn btn-ghost btn-xs" @click="allModels(defaults)">全部模型</button>
+          </div>
+          <div class="model-grid">
+            <template x-for="model in available" :key="model">
+              <label class="check-row">
+                <input type="checkbox" class="checkbox checkbox-sm" :checked="defaults.models.includes(model)" @change="toggleModel(defaults, model, $event.target.checked)">
+                <span class="mono" x-text="model"></span>
+              </label>
+            </template>
+          </div>
+          <div class="empty" x-show="!available.length"><ui-icon name="list-tree"></ui-icon>暂时读不到可用模型</div>
+        </section>
+      </div>
     </div>
   </template>
 
@@ -1649,9 +1717,9 @@
                 <div class="setting-text"><div class="setting-name">开放注册</div><p class="setting-desc">开启后访客可在登录页自助注册账号；关闭后只能由管理员创建。</p></div>
                 <div class="tabs tabs-box tabs-sm segmented"><template x-for="[value, label] in onOff" :key="String(value)"><button type="button" class="tab" :class="{ 'tab-active': config.auth?.allow_register === value }" @click="config.auth = { ...(config.auth || {}), allow_register: value }" x-text="label"></button></template></div>
               </div>
-              <div class="setting-row setting-row-block">
-                <div class="setting-text"><div class="setting-name">新用户默认模型</div><p class="setting-desc">自助注册与新增用户时默认勾选的模型，逗号分隔；留空表示只开放生图模型，可在「用户」页为单个账号调整。</p></div>
-                <input class="input input-sm mono" x-model="config.auth.default_user_models" placeholder="留空只开放生图">
+              <div class="setting-row">
+                <div class="setting-text"><div class="setting-name">模型策略</div><p class="setting-desc">可用模型已改为按订阅等级统一配置。</p></div>
+                <a class="btn btn-sm" href="/models">前往模型配置<ui-icon name="chevron-right" class="icon-sm"></ui-icon></a>
               </div>
             </div>
 

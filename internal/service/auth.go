@@ -113,10 +113,14 @@ func (i Identity) Unlimited() bool { return i.IsAdmin() || i.Legacy }
 type AuthService struct {
 	repo     *repository.Repository
 	adminKey string
-	// defaultModels 是新建普通用户默认可用的模型，留空表示只开放生图模型。
-	defaultModels []string
-	mu            sync.RWMutex
-	keys          map[string]cachedKey
+	// modelPolicy 按订阅等级返回可用模型，由 main 从配置注入；返回空表示不限制。
+	modelPolicy func(plans []string) []string
+	// policyReader / policyWriter 读写面板里保存的模型策略。
+	policyReader func() ModelPolicy
+	policyWriter func(ModelPolicy) (ModelPolicy, error)
+	imageModel   string
+	mu          sync.RWMutex
+	keys        map[string]cachedKey
 }
 
 type cachedKey struct {
@@ -128,34 +132,57 @@ func NewAuthService(repo *repository.Repository, adminKey string) *AuthService {
 	return &AuthService{repo: repo, adminKey: adminKey, keys: map[string]cachedKey{}}
 }
 
-// NormalizeUserModels 给没有模型白名单的普通用户补上默认值，避免历史账号默认拿到全部模型。
-func (s *AuthService) NormalizeUserModels(ctx context.Context) error {
-	users, err := s.repo.Users(ctx)
-	if err != nil {
-		return err
-	}
-	for _, user := range users {
-		if user.Role == "admin" || strings.TrimSpace(user.Models) != "" {
-			continue
-		}
-		user.Models = s.defaultModelList()
-		user.UpdatedAt = time.Now().UTC()
-		if err := s.repo.SaveUser(ctx, user); err != nil {
-			return err
-		}
-	}
-	return nil
+// ModelPolicy 是面板展示用的按订阅等级模型配置。
+type ModelPolicy struct {
+	PlanModels map[string][]string `json:"plan_models"`
+	Default    []string            `json:"default"`
 }
 
-// SetDefaultModels 设置新用户默认可用的模型白名单，main 启动时注入。
-func (s *AuthService) SetDefaultModels(models []string) {
-	cleaned := make([]string, 0, len(models))
-	for _, item := range models {
-		if item = strings.TrimSpace(item); item != "" {
-			cleaned = append(cleaned, item)
-		}
+// SetModelPolicyStore 注入模型策略的读写实现，与配置文件共用一份数据。
+func (s *AuthService) SetModelPolicyStore(read func() ModelPolicy, write func(ModelPolicy) (ModelPolicy, error)) {
+	s.policyReader, s.policyWriter = read, write
+}
+
+// ModelPolicy 返回当前的按订阅等级模型配置。
+func (s *AuthService) ModelPolicy() ModelPolicy {
+	if s.policyReader == nil {
+		return ModelPolicy{PlanModels: map[string][]string{}, Default: []string{}}
 	}
-	s.defaultModels = cleaned
+	policy := s.policyReader()
+	if policy.PlanModels == nil {
+		policy.PlanModels = map[string][]string{}
+	}
+	if policy.Default == nil {
+		policy.Default = []string{}
+	}
+	return policy
+}
+
+// SaveModelPolicy 保存模型策略，鉴权时立即按新配置生效。
+func (s *AuthService) SaveModelPolicy(planModels map[string][]string, fallback []string) (ModelPolicy, error) {
+	if s.policyWriter == nil {
+		return ModelPolicy{}, errors.New("模型策略暂不可用")
+	}
+	policy := ModelPolicy{PlanModels: planModels, Default: fallback}
+	saved, err := s.policyWriter(policy)
+	if err != nil {
+		return ModelPolicy{}, err
+	}
+	return saved, nil
+}
+
+// ModelsForPlans 返回某组订阅等级可用的模型，供管理端展示。
+func (s *AuthService) ModelsForPlans(plans []string) []string {
+	if s.modelPolicy == nil {
+		return nil
+	}
+	return s.modelPolicy(plans)
+}
+
+// SetModelPolicy 注入全局模型策略：按订阅等级返回可用模型，返回空表示不限制。
+func (s *AuthService) SetModelPolicy(imageModel string, policy func(plans []string) []string) {
+	s.imageModel = imageModel
+	s.modelPolicy = policy
 }
 
 /* ---------- 口令与会话 ---------- */
@@ -301,7 +328,7 @@ func (s *AuthService) Register(ctx context.Context, username string, password st
 		return "", repository.User{}, err
 	}
 	now := time.Now().UTC()
-	item := repository.User{ID: newID(), Username: username, PasswordHash: hash, Role: "user", Enabled: true, Credits: 0, Plan: "free", Route: "web", Models: s.defaultModelList(), CreatedAt: now, UpdatedAt: now}
+	item := repository.User{ID: newID(), Username: username, PasswordHash: hash, Role: "user", Enabled: true, Credits: 0, Plan: "free", Route: "web", CreatedAt: now, UpdatedAt: now}
 	if err := s.repo.SaveUser(ctx, item); err != nil {
 		return "", repository.User{}, err
 	}
@@ -329,7 +356,7 @@ func (s *AuthService) Authenticate(ctx context.Context, authorization string, to
 		if !user.Enabled {
 			return Identity{}, ErrDisabled
 		}
-		return userIdentity(user, ""), nil
+		return s.userIdentity(user, ""), nil
 	}
 	item, err := s.apiKey(ctx, token)
 	if errors.Is(err, repository.ErrNotFound) {
@@ -354,11 +381,17 @@ func (s *AuthService) Authenticate(ctx context.Context, authorization string, to
 	if !user.Enabled {
 		return Identity{}, ErrDisabled
 	}
-	return userIdentity(user, item.ID), nil
+	return s.userIdentity(user, item.ID), nil
 }
 
-func userIdentity(user repository.User, apiKeyID string) Identity {
-	return Identity{ID: user.ID, Name: user.Username, Role: user.Role, Plans: splitList(user.Plan), Routes: splitList(user.Route), Credits: user.Credits, Models: splitList(user.Models), APIKeyID: apiKeyID}
+// userIdentity 把账号信息与全局模型策略合并成请求主体；管理员不套用策略。
+func (s *AuthService) userIdentity(user repository.User, apiKeyID string) Identity {
+	plans := splitList(user.Plan)
+	identity := Identity{ID: user.ID, Name: user.Username, Role: user.Role, Plans: plans, Routes: splitList(user.Route), Credits: user.Credits, APIKeyID: apiKeyID}
+	if user.Role != "admin" && s.modelPolicy != nil {
+		identity.Models = s.modelPolicy(plans)
+	}
+	return identity
 }
 
 func splitList(value string) []string {
@@ -400,7 +433,7 @@ func (s *AuthService) IdentityByUser(ctx context.Context, userID string) (Identi
 	if err != nil {
 		return Identity{}, err
 	}
-	return userIdentity(user, ""), nil
+	return s.userIdentity(user, ""), nil
 }
 
 /* ---------- 用户 ---------- */
@@ -413,7 +446,7 @@ func (s *AuthService) Users(ctx context.Context) ([]repository.User, error) {
 	return s.repo.Users(ctx)
 }
 
-func (s *AuthService) CreateUser(ctx context.Context, username string, password string, role string, credits int, plan []string, route []string, models []string) (repository.User, error) {
+func (s *AuthService) CreateUser(ctx context.Context, username string, password string, role string, credits int, plan []string, route []string) (repository.User, error) {
 	username = strings.TrimSpace(username)
 	if len([]rune(username)) < 2 || len([]rune(username)) > 32 {
 		return repository.User{}, errors.New("用户名需要 2 到 32 个字符")
@@ -423,9 +456,6 @@ func (s *AuthService) CreateUser(ctx context.Context, username string, password 
 	}
 	if role != "admin" && role != "user" {
 		role = "user"
-	}
-	if len(models) == 0 && role != "admin" {
-		models = s.defaultModels
 	}
 	exists, err := s.repo.UsernameExists(ctx, username, "")
 	if err != nil {
@@ -439,11 +469,11 @@ func (s *AuthService) CreateUser(ctx context.Context, username string, password 
 		return repository.User{}, err
 	}
 	now := time.Now().UTC()
-	item := repository.User{ID: newID(), Username: username, PasswordHash: hash, Role: role, Enabled: true, Credits: max(0, credits), Plan: joinList(plan, "free"), Route: joinList(route, "web"), Models: joinModels(role, models), CreatedAt: now, UpdatedAt: now}
+	item := repository.User{ID: newID(), Username: username, PasswordHash: hash, Role: role, Enabled: true, Credits: max(0, credits), Plan: joinList(plan, "free"), Route: joinList(route, "web"), CreatedAt: now, UpdatedAt: now}
 	return item, s.repo.SaveUser(ctx, item)
 }
 
-func (s *AuthService) UpdateUser(ctx context.Context, id string, username *string, password *string, enabled *bool, role *string, credits *int, plan []string, route []string, models []string) (repository.User, error) {
+func (s *AuthService) UpdateUser(ctx context.Context, id string, username *string, password *string, enabled *bool, role *string, credits *int, plan []string, route []string) (repository.User, error) {
 	item, err := s.repo.UserByID(ctx, id)
 	if err != nil {
 		return repository.User{}, err
@@ -486,12 +516,6 @@ func (s *AuthService) UpdateUser(ctx context.Context, id string, username *strin
 	}
 	if len(route) > 0 {
 		item.Route = joinList(route, "web")
-	}
-	if models != nil {
-		if len(models) == 0 && item.Role != "admin" {
-			models = s.defaultModels
-		}
-		item.Models = joinModels(item.Role, models)
 	}
 	item.UpdatedAt = time.Now().UTC()
 	return item, s.repo.SaveUser(ctx, item)
@@ -728,27 +752,6 @@ func (s *AuthService) RefundCredits(ctx context.Context, identity Identity, amou
 }
 
 func newID() string { return strings.ReplaceAll(uuid.NewString(), "-", "") }
-
-// defaultModelList 返回新用户默认模型，未配置时只开放生图模型。
-func (s *AuthService) defaultModelList() string {
-	return joinModels("user", s.defaultModels)
-}
-
-// joinModels 规整模型白名单：管理员不限制，普通用户按列表限制。
-func joinModels(role string, models []string) string {
-	if role == "admin" {
-		return ""
-	}
-	cleaned := []string{}
-	seen := map[string]bool{}
-	for _, value := range models {
-		if value = strings.TrimSpace(value); value != "" && !seen[value] {
-			seen[value] = true
-			cleaned = append(cleaned, value)
-		}
-	}
-	return strings.Join(cleaned, ",")
-}
 
 func joinList(values []string, fallback string) string {
 	cleaned := []string{}

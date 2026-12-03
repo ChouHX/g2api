@@ -33,10 +33,8 @@ func (s *CatalogService) List(ctx context.Context, refresh bool) ([]string, erro
 		return nil, err
 	}
 	types := make([]string, 0, len(counts))
-	total := int64(0)
-	for accountType, count := range counts {
+	for accountType := range counts {
 		types = append(types, accountType)
-		total += count
 	}
 	sort.Strings(types)
 	parts := make([]string, 0, len(types))
@@ -72,9 +70,8 @@ func (s *CatalogService) List(ctx context.Context, refresh bool) ([]string, erro
 			union[model] = true
 		}
 	}
-	if total > 0 {
-		union[s.config.ImageModelName] = true
-	}
+	// 对外承诺的生图模型始终可用，即使号池暂时为空也要能选到。
+	union[s.config.ImageModelName] = true
 	result := make([]string, 0, len(union))
 	for model := range union {
 		result = append(result, model)
