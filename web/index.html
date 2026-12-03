@@ -304,7 +304,7 @@
           <div class="empty" x-show="!list.length"><ui-icon name="history"></ui-icon>暂无记录</div>
         </nav>
         <div class="row row-between chat-side-foot">
-          <a class="row row-xs text-xs text-muted" href="/wallet"><ui-icon name="coins" class="icon-sm"></ui-icon>剩余 <span class="num" x-text="$store.app.admin ? '不限' : $store.app.credits + ' 次'"></span></a>
+          <a class="row row-xs text-xs text-muted" href="/wallet"><ui-icon name="coins" class="icon-sm"></ui-icon>剩余 <span class="num" x-text="$store.app.creditText"></span></a>
           <button type="button" class="btn btn-ghost btn-xs btn-square tooltip tooltip-top" data-tip="退出登录" aria-label="退出登录" @click="$store.app.logout()"><ui-icon name="log-out" class="icon-sm"></ui-icon></button>
         </div>
       </aside>
@@ -494,7 +494,7 @@
                       </div>
                     </div>
                     <span class="row row-xs text-xs text-muted tooltip" data-tip="可用账号的剩余生图额度" x-show="$store.app.admin"><ui-icon name="coins" class="icon-sm"></ui-icon>剩余 <span class="num" x-text="quota === null ? '—' : $num(quota)"></span></span>
-                    <a class="row row-xs text-xs text-muted tooltip" data-tip="每次生图按张数扣减" href="/wallet" x-show="!$store.app.admin"><ui-icon name="coins" class="icon-sm"></ui-icon>剩余 <span class="num" x-text="$store.app.credits"></span> 次</a>
+                    <a class="row row-xs text-xs text-muted tooltip" data-tip="每次生图按张数扣减" href="/wallet"><ui-icon name="coins" class="icon-sm"></ui-icon>剩余 <span class="num" x-text="$store.app.creditText"></span></a>
                   </div>
                 </template>
 
@@ -1022,7 +1022,8 @@
 
       <div role="alert" class="alert alert-info alert-soft" x-show="user" x-cloak>
         <ui-icon name="info"></ui-icon>
-        <span>密钥与账号额度关联：每次生图按张数扣减，当前剩余 <b class="num" x-text="$num(user?.credits ?? 0)"></b> 次。<a class="link" href="/wallet">去兑换</a></span>
+        <span x-show="user?.role === 'admin'">密钥与管理员账号关联，调用不扣减生图次数。</span>
+        <span x-show="user?.role !== 'admin'">密钥与账号额度关联：每次生图按张数扣减，当前剩余 <b class="num" x-text="$num(user?.credits ?? 0)"></b> 次。<a class="link" href="/wallet">去兑换</a></span>
       </div>
 
       <section class="panel panel-flush">
@@ -1097,8 +1098,8 @@
           <div class="panel-head"><h2 class="title-section">剩余生图次数</h2></div>
           <div class="metric-tile">
             <div class="metric-label"><span>可用次数</span><ui-icon name="coins" class="icon-sm"></ui-icon></div>
-            <div class="metric-value num" x-text="loading ? '—' : $num(user?.credits ?? 0)"></div>
-            <div class="metric-meta">每次生图按张数扣减，失败自动退回</div>
+            <div class="metric-value num" x-text="loading ? '—' : (user?.role === 'admin' ? '不限' : $num(user?.credits ?? 0))"></div>
+            <div class="metric-meta" x-text="user?.role === 'admin' ? '管理员调用不扣减次数' : '每次生图按张数扣减，失败自动退回'"></div>
           </div>
         </section>
       </div>

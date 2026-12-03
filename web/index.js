@@ -2041,10 +2041,12 @@ Alpine.data("settings", () => ({
   },
 
   isDirty(tab) {
+    if (!this.config || !this.saved) return false;
     return SETTING_TABS.find((item) => item.key === tab).fields.some((key) => JSON.stringify(this.config[key]) !== JSON.stringify(this.saved[key]));
   },
 
   get dirty() {
+    if (!this.config) return false;
     return SETTING_TABS.some((item) => this.isDirty(item.key));
   },
 
@@ -2237,7 +2239,6 @@ const adminNav = [
   { path: "/logs", label: "日志", icon: "scroll-text" },
   { path: "/settings", label: "设置", icon: "settings-2" },
   { group: "账号" },
-  { path: "/wallet", label: "我的额度", icon: "coins" },
   { path: "/keys", label: "我的密钥", icon: "key-round" },
   { group: "文档" },
   { path: "/docs", label: "API", icon: "book-open" },
@@ -2278,6 +2279,9 @@ Alpine.store("app", {
   },
   get credits() {
     return this.session?.credits ?? 0;
+  },
+  get creditText() {
+    return this.admin ? "不限" : this.credits + " 次";
   },
   patchSession(values) {
     this.session = { ...this.session, ...values };
