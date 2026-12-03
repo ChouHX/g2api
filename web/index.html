@@ -1258,7 +1258,7 @@
                 <template x-for="model in available" :key="model">
                   <label class="check-row">
                     <input type="checkbox" class="checkbox checkbox-sm" :checked="item.models.includes(model)" @change="toggleModel(item, model, $event.target.checked)">
-                    <span class="mono" x-text="model"></span>
+                    <span class="mono" :title="model" x-text="model"></span>
                   </label>
                 </template>
               </div>
@@ -1281,7 +1281,7 @@
             <template x-for="model in available" :key="model">
               <label class="check-row">
                 <input type="checkbox" class="checkbox checkbox-sm" :checked="defaults.models.includes(model)" @change="toggleModel(defaults, model, $event.target.checked)">
-                <span class="mono" x-text="model"></span>
+                <span class="mono" :title="model" x-text="model"></span>
               </label>
             </template>
           </div>

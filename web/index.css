@@ -1281,11 +1281,21 @@ ui-icon.login-logo {
   border-radius: var(--radius-panel);
 }
 
-/* 模型配置：按订阅等级勾选模型 */
+/* 模型配置：按订阅等级勾选模型，名称过长时截断，避免撑破网格 */
 .model-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
   gap: var(--space-1) var(--space-4);
+}
+
+.model-grid .check-row {
+  min-width: 0;
+}
+
+.model-grid .check-row > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .search-input {
