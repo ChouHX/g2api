@@ -27,6 +27,8 @@ func (h *CatalogHandler) list(c *gin.Context) {
 		writeError(c, http.StatusBadGateway, err)
 		return
 	}
+	// 只返回调用者有权使用的模型；普通用户被限制为生图时，列表里只剩生图模型。
+	ids = identity(c).FilterModels(ids)
 	data := make([]gin.H, 0, len(ids))
 	for _, id := range ids {
 		item := gin.H{"id": id, "object": "model", "created": 0, "owned_by": "chatgpt2api", "permission": []any{}, "root": id, "parent": nil}

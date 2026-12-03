@@ -1141,12 +1141,19 @@
       <section class="panel panel-flush">
         <div class="table-wrap">
           <table class="table table-sm">
-            <thead><tr><th>用户名</th><th>角色</th><th class="text-right">剩余次数</th><th>启用</th><th>创建时间</th><th>最近登录</th><th class="col-actions">操作</th></tr></thead>
+            <thead><tr><th>用户名</th><th>角色</th><th>可用模型</th><th class="text-right">剩余次数</th><th>启用</th><th>创建时间</th><th>最近登录</th><th class="col-actions">操作</th></tr></thead>
             <tbody>
               <template x-for="item in paged" :key="item.id">
                 <tr>
                   <td class="text-strong" x-text="item.username"></td>
                   <td><span class="badge badge-sm badge-soft" x-text="item.role === 'admin' ? '管理员' : '用户'"></span></td>
+                  <td>
+                    <span class="text-subtle" x-show="item.role === 'admin'">不限制</span>
+                    <span class="row row-xs row-wrap" x-show="item.role !== 'admin'">
+                      <template x-for="model in (item.models ?? [])" :key="model"><span class="badge badge-sm badge-soft mono" x-text="model"></span></template>
+                      <span class="text-subtle" x-show="!(item.models ?? []).length">仅生图</span>
+                    </span>
+                  </td>
                   <td class="text-right num" x-text="$num(item.credits)"></td>
                   <td><input type="checkbox" class="toggle toggle-sm" :checked="item.enabled" :aria-label="item.enabled ? '停用' : '启用'" @change="toggle(item, $event.target.checked)"></td>
                   <td class="num text-muted nowrap" x-text="$time(item.created_at)"></td>
@@ -1195,6 +1202,18 @@
           <div class="field">
             <span class="field-label">线路</span>
             <ui-select class="block" multiple aria-label="线路" x-model="form.route"><option value="web">Web</option><option value="codex">Codex</option></ui-select>
+          </div>
+          <div class="field" x-show="form.role !== 'admin'">
+            <span class="row row-xs">
+              <span class="field-label">可用模型<span class="tooltip tooltip-right field-help" data-tip="只勾选生图模型时，该账号只能用图片接口；勾选对话模型后才会开放对话与语音。"><ui-icon name="info" class="icon-sm"></ui-icon></span></span>
+              <span class="spacer"></span>
+              <button type="button" class="btn btn-ghost btn-xs" @click="onlyImage()">仅生图</button>
+              <button type="button" class="btn btn-ghost btn-xs" @click="allModels()">全部</button>
+            </span>
+            <ui-select class="block" multiple aria-label="可用模型" x-model="form.models">
+              <template x-for="model in models" :key="model"><option :value="model" x-text="model"></option></template>
+            </ui-select>
+            <span class="text-xs text-muted" x-show="!models.length">暂时读不到模型列表，保存后可在模型列表刷新后再设置</span>
           </div>
           <div class="modal-action">
             <button type="button" class="btn btn-sm" @click="form.open = false">取消</button>
@@ -1631,6 +1650,10 @@
               <div class="setting-row">
                 <div class="setting-text"><div class="setting-name">开放注册</div><p class="setting-desc">开启后访客可在登录页自助注册账号；关闭后只能由管理员创建。</p></div>
                 <div class="tabs tabs-box tabs-sm segmented"><template x-for="[value, label] in onOff" :key="String(value)"><button type="button" class="tab" :class="{ 'tab-active': config.auth?.allow_register === value }" @click="config.auth = { ...(config.auth || {}), allow_register: value }" x-text="label"></button></template></div>
+              </div>
+              <div class="setting-row setting-row-block">
+                <div class="setting-text"><div class="setting-name">新用户默认模型</div><p class="setting-desc">自助注册与新增用户时默认勾选的模型，逗号分隔；留空表示只开放生图模型，可在「用户」页为单个账号调整。</p></div>
+                <input class="input input-sm mono" x-model="config.auth.default_user_models" placeholder="留空只开放生图">
               </div>
             </div>
 

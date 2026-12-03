@@ -16,12 +16,22 @@ import (
 //	POST /v1/audio/speech          文本转语音（ChatGPT 官网 voice 模型）
 //	POST /v1/audio/transcriptions  语音转文本
 type AudioHandler struct {
-	service *service.AudioService
-	logs    *service.LogService
+	service    *service.AudioService
+	logs       *service.LogService
+	imageModel string
 }
 
-func NewAudioHandler(audio *service.AudioService, logs *service.LogService) *AudioHandler {
-	return &AudioHandler{service: audio, logs: logs}
+func NewAudioHandler(audio *service.AudioService, logs *service.LogService, imageModel string) *AudioHandler {
+	return &AudioHandler{service: audio, logs: logs, imageModel: imageModel}
+}
+
+// ensureAudio 校验语音能力：只开放生图的账号不能使用语音接口。
+func (h *AudioHandler) ensureAudio(c *gin.Context) bool {
+	if identity(c).Capabilities(h.imageModel)["audio"] {
+		return true
+	}
+	writeError(c, http.StatusForbidden, errors.New("当前账号未开通语音能力，请联系管理员开通"))
+	return false
 }
 
 func (h *AudioHandler) RegisterRoutes(router *gin.RouterGroup) {
@@ -46,6 +56,9 @@ func (h *AudioHandler) speech(c *gin.Context) {
 	}
 	if body.Model == "" {
 		body.Model = "gpt-tts"
+	}
+	if !h.ensureAudio(c) {
+		return
 	}
 	callLog := h.logs.NewCallLog(identity(c), c.Request.URL.Path, body.Model, "语音合成", body.Input, time.Now())
 	data, contentType, err := h.service.Speech(c.Request.Context(), service.SpeechRequest{Input: body.Input, Voice: body.Voice, Model: body.Model, Format: body.ResponseFormat}, callLog)
@@ -77,6 +90,9 @@ func (h *AudioHandler) transcriptions(c *gin.Context) {
 	contentType := header.Header.Get("Content-Type")
 	if contentType == "" {
 		contentType = "application/octet-stream"
+	}
+	if !h.ensureAudio(c) {
+		return
 	}
 	callLog := h.logs.NewCallLog(identity(c), c.Request.URL.Path, c.DefaultPostForm("model", "gpt-transcribe"), "语音转写", header.Filename, time.Now())
 	text, err := h.service.Transcribe(c.Request.Context(), data, header.Filename, contentType, callLog)

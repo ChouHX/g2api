@@ -228,7 +228,7 @@ func (h *AuthHandler) createUser(c *gin.Context) {
 		writeError(c, http.StatusBadRequest, errors.New("请输入用户名和密码"))
 		return
 	}
-	item, err := h.service.CreateUser(c.Request.Context(), body.Username, body.Password, body.Role, body.Credits, body.Plan, body.Route)
+	item, err := h.service.CreateUser(c.Request.Context(), body.Username, body.Password, body.Role, body.Credits, body.Plan, body.Route, body.Models)
 	if err != nil {
 		writeError(c, http.StatusBadRequest, err)
 		return
@@ -242,7 +242,7 @@ func (h *AuthHandler) updateUser(c *gin.Context) {
 		writeError(c, http.StatusBadRequest, errors.New("还没有检测到改动，请修改后再保存"))
 		return
 	}
-	item, err := h.service.UpdateUser(c.Request.Context(), c.Param("userID"), body.Username, body.Password, body.Enabled, body.Role, body.Credits, body.Plan, body.Route)
+	item, err := h.service.UpdateUser(c.Request.Context(), c.Param("userID"), body.Username, body.Password, body.Enabled, body.Role, body.Credits, body.Plan, body.Route, body.Models)
 	if errors.Is(err, repository.ErrNotFound) {
 		writeError(c, http.StatusNotFound, errors.New("这个用户不存在，可能已经被删除"))
 		return
@@ -323,7 +323,7 @@ func bearerToken(authorization string) string {
 }
 
 func toUserResponse(item repository.User) UserResponse {
-	return UserResponse{ID: item.ID, Username: item.Username, Role: item.Role, Enabled: item.Enabled, Credits: item.Credits, Plan: splitList(item.Plan), Route: splitList(item.Route), CreatedAt: item.CreatedAt, LastLoginAt: item.LastLoginAt}
+	return UserResponse{ID: item.ID, Username: item.Username, Role: item.Role, Enabled: item.Enabled, Credits: item.Credits, Plan: splitList(item.Plan), Route: splitList(item.Route), Models: splitList(item.Models), CreatedAt: item.CreatedAt, LastLoginAt: item.LastLoginAt}
 }
 
 func toAPIKeyResponse(item repository.APIKey) APIKeyResponse {
@@ -391,6 +391,7 @@ type CreateUserRequest struct {
 	Credits  int      `json:"credits"`
 	Plan     []string `json:"plan"`
 	Route    []string `json:"route"`
+	Models   []string `json:"models"`
 }
 
 type UpdateUserRequest struct {
@@ -401,6 +402,7 @@ type UpdateUserRequest struct {
 	Credits  *int     `json:"credits"`
 	Plan     []string `json:"plan"`
 	Route    []string `json:"route"`
+	Models   []string `json:"models"`
 }
 
 type CreateRedeemCodeRequest struct {
@@ -426,6 +428,7 @@ type UserResponse struct {
 	Credits     int        `json:"credits"`
 	Plan        []string   `json:"plan"`
 	Route       []string   `json:"route"`
+	Models      []string   `json:"models"`
 	CreatedAt   time.Time  `json:"created_at"`
 	LastLoginAt *time.Time `json:"last_login_at"`
 }

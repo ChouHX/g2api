@@ -42,6 +42,8 @@ type AuthSettings struct {
 	AllowRegister bool   `yaml:"allow_register" json:"allow_register"`
 	AdminUsername string `yaml:"admin_username" json:"-"`
 	AdminPassword string `yaml:"admin_password" json:"-"`
+	// DefaultUserModels 新用户默认可用的模型（逗号分隔），留空表示只开放生图模型。
+	DefaultUserModels string `yaml:"default_user_models" json:"default_user_models"`
 }
 
 type AccountSettings struct {
@@ -195,7 +197,7 @@ func (c *Config) Update(values map[string]any) (map[string]any, error) {
 		}
 	}
 	if value, ok := values["auth"]; ok {
-		// 只允许在面板里改开放注册，管理员初始账号仍以配置文件为准。
+		// 只允许在面板里改开放注册与默认模型，管理员初始账号仍以配置文件为准。
 		if incoming, ok := value.(map[string]any); ok {
 			previous, _ := c.raw["auth"].(map[string]any)
 			for _, key := range []string{"admin_username", "admin_password"} {
@@ -242,6 +244,7 @@ func (c *Config) Update(values map[string]any) (map[string]any, error) {
 	c.Proxy, c.BaseURL, c.SystemPrompt, c.DefaultModel, c.ThinkingEffort, c.Account, c.Image, c.ProxyRuntime, c.Cache = current.Proxy, current.BaseURL, current.SystemPrompt, current.DefaultModel, current.ThinkingEffort, current.Account, current.Image, current.ProxyRuntime, current.Cache
 	c.ImageModelName = current.ImageModelName
 	c.Auth.AllowRegister = current.Auth.AllowRegister
+	c.Auth.DefaultUserModels = current.Auth.DefaultUserModels
 	c.Auth.AdminUsername, c.Auth.AdminPassword = current.Auth.AdminUsername, current.Auth.AdminPassword
 	if current.MaxUploadMB > 0 {
 		c.MaxUploadMB = current.MaxUploadMB
@@ -275,7 +278,7 @@ func (c *Config) publicLocked() map[string]any {
 	storage["has_webdav_password"] = c.Image.Storage.WebDAVPassword != ""
 	delete(storage, "webdav_password")
 	result["image_storage"] = storage
-	result["auth"] = map[string]any{"allow_register": c.Auth.AllowRegister}
+	result["auth"] = map[string]any{"allow_register": c.Auth.AllowRegister, "default_user_models": c.Auth.DefaultUserModels}
 	maskSecrets(result)
 	return result
 }

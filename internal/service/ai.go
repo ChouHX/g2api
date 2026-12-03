@@ -405,6 +405,14 @@ func (s *AIService) Images(ctx context.Context, request ImageRequest, callLog *C
 
 func (s *AIService) IsImageModel(model string) bool { return model == s.config.ImageModelName }
 
+// ImageModelName 返回对外提供的生图模型名称。
+func (s *AIService) ImageModelName() string { return s.config.ImageModelName }
+
+// NewModelDenied 把「模型未开通」包装成 OpenAI 兼容的 403 错误。
+func NewModelDenied(model string) *ImageError {
+	return &ImageError{Err: errors.New(ModelDeniedMessage(model)), Status: http.StatusForbidden, Type: "invalid_request_error", Code: "model_not_allowed"}
+}
+
 func newImageError(err error) *ImageError {
 	var imageErr *ImageError
 	if errors.As(err, &imageErr) {

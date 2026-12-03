@@ -182,3 +182,49 @@ func TestLegacyAPIKeyStaysUnlimited(t *testing.T) {
 		t.Fatalf("legacy key should not consume credits: %v", err)
 	}
 }
+
+func TestModelAllowList(t *testing.T) {
+	auth, _ := newAuthFixture(t)
+	ctx := context.Background()
+	auth.SetDefaultModels([]string{"gpt-image-2.6"})
+	_, user, err := auth.Register(ctx, "dave", "secret123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := userIdentity(user, "")
+	if !identity.AllowsModel("gpt-image-2.6") {
+		t.Fatal("default image model should be allowed")
+	}
+	if identity.AllowsModel("gpt-6") {
+		t.Fatal("text model should be denied by default")
+	}
+	if caps := identity.Capabilities("gpt-image-2.6"); caps["text"] || caps["audio"] || !caps["image"] {
+		t.Fatalf("got capabilities %#v", caps)
+	}
+	if got := identity.FilterModels([]string{"gpt-6", "gpt-image-2.6"}); len(got) != 1 || got[0] != "gpt-image-2.6" {
+		t.Fatalf("got filtered models %#v", got)
+	}
+
+	// 管理员放开对话模型后，能力同步变化
+	all := []string{"gpt-image-2.6", "gpt-6"}
+	updated, err := auth.UpdateUser(ctx, user.ID, nil, nil, nil, nil, nil, nil, nil, all)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity = userIdentity(updated, "")
+	if !identity.AllowsModel("gpt-6") {
+		t.Fatal("explicitly allowed model should pass")
+	}
+	if caps := identity.Capabilities("gpt-image-2.6"); !caps["text"] {
+		t.Fatalf("text capability should be enabled: %#v", caps)
+	}
+
+	// 管理员账号不受限制
+	admin, err := auth.CreateUser(ctx, "root2", "secret123", "admin", 0, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !userIdentity(admin, "").AllowsModel("anything") {
+		t.Fatal("admin should not be limited")
+	}
+}

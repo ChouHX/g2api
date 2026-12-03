@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -16,6 +17,17 @@ import (
 	"github.com/basketikun/chatgpt2api/internal/service"
 	"github.com/gin-gonic/gin"
 )
+
+// splitModels 把配置里的逗号分隔模型名拆成切片。
+func splitModels(value string) []string {
+	items := []string{}
+	for _, item := range strings.Split(value, ",") {
+		if item = strings.TrimSpace(item); item != "" {
+			items = append(items, item)
+		}
+	}
+	return items
+}
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -38,6 +50,15 @@ func main() {
 	aiService := service.NewAIService(accountService, catalogService, imageService, logService, proxyService, cfg)
 	audioService := service.NewAudioService(accountService, logService, proxyService, cfg)
 	authService := service.NewAuthService(repo, cfg.APIKey)
+	defaultModels := splitModels(cfg.Auth.DefaultUserModels)
+	if len(defaultModels) == 0 {
+		// 未配置时普通用户默认只开放生图模型
+		defaultModels = []string{cfg.ImageModelName}
+	}
+	authService.SetDefaultModels(defaultModels)
+	if err := authService.NormalizeUserModels(ctx); err != nil {
+		log.Fatal(err)
+	}
 	if created, generated, err := authService.EnsureBootstrap(ctx, cfg.Auth.AdminUsername, cfg.Auth.AdminPassword); err != nil {
 		log.Fatal(err)
 	} else if created {
@@ -75,7 +96,7 @@ func main() {
 	v1 := engine.Group("/v1", identity)
 	handler.NewCatalogHandler(catalogService, cfg).RegisterRoutes(v1)
 	handler.NewAIHandler(aiService, logService, authService).RegisterRoutes(v1)
-	handler.NewAudioHandler(audioService, logService).RegisterRoutes(v1)
+	handler.NewAudioHandler(audioService, logService, cfg.ImageModelName).RegisterRoutes(v1)
 	engine.NoRoute(handler.Static("web"))
 	repo.FailRunningTasks(context.Background(), time.Now().UTC())
 	repo.ResetAccountImageInflight(context.Background())

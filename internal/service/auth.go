@@ -40,12 +40,14 @@ type RegistrationPolicy struct {
 
 // Identity 是请求上下文里的登录主体：既可能是网页登录会话，也可能是用户自建 API Key。
 type Identity struct {
-	ID       string
-	Name     string
-	Role     string
-	Plans    []string
-	Routes   []string
-	Credits  int
+	ID      string
+	Name    string
+	Role    string
+	Plans   []string
+	Routes  []string
+	Credits int
+	// Models 为空表示不限制可用模型；非空时只能调用列表内的模型。
+	Models   []string
 	APIKeyID string
 	// Legacy 表示用户体系之前创建的专用密钥，没有归属账号，按不限次数处理。
 	Legacy bool
@@ -53,14 +55,68 @@ type Identity struct {
 
 func (i Identity) IsAdmin() bool { return i.Role == "admin" }
 
+// AllowsModel 判断该主体是否可以使用指定模型；空列表视为不限制。
+func (i Identity) AllowsModel(model string) bool {
+	if len(i.Models) == 0 || i.IsAdmin() {
+		return true
+	}
+	for _, item := range i.Models {
+		if item == model {
+			return true
+		}
+	}
+	return false
+}
+
+// FilterModels 按白名单过滤模型列表；不限制时原样返回。
+func (i Identity) FilterModels(models []string) []string {
+	if len(i.Models) == 0 || i.IsAdmin() {
+		return models
+	}
+	result := make([]string, 0, len(models))
+	for _, model := range models {
+		if i.AllowsModel(model) {
+			result = append(result, model)
+		}
+	}
+	return result
+}
+
+// Capabilities 汇总该主体可用的能力，供前端决定展示哪些创作模式。
+func (i Identity) Capabilities(imageModel string) map[string]bool {
+	text := len(i.Models) == 0 || i.IsAdmin()
+	for _, model := range i.Models {
+		if model != imageModel {
+			text = true
+		}
+	}
+	audio := text
+	for _, model := range i.Models {
+		if model == "gpt-tts" || model == "gpt-transcribe" {
+			audio = true
+		}
+	}
+	return map[string]bool{"text": text, "image": i.AllowsModel(imageModel), "audio": audio}
+}
+
+// ModelDeniedMessage 是模型不在白名单时的统一提示。
+func ModelDeniedMessage(model string) string {
+	if model == "" {
+		model = "auto"
+	}
+	return "当前账号不能使用模型 " + model + "，请联系管理员开通"
+}
+
 // Unlimited 表示不消耗生图次数：管理员与历史专用密钥。
 func (i Identity) Unlimited() bool { return i.IsAdmin() || i.Legacy }
 
 type AuthService struct {
 	repo     *repository.Repository
 	adminKey string
-	mu       sync.RWMutex
-	keys     map[string]cachedKey
+	// defaultModels 是新建普通用户默认可用的模型，留空表示只开放生图模型。
+	defaultModels []string
+	mu            sync.RWMutex
+	keys          map[string]cachedKey
 }
 
 type cachedKey struct {
@@ -70,6 +126,36 @@ type cachedKey struct {
 
 func NewAuthService(repo *repository.Repository, adminKey string) *AuthService {
 	return &AuthService{repo: repo, adminKey: adminKey, keys: map[string]cachedKey{}}
+}
+
+// NormalizeUserModels 给没有模型白名单的普通用户补上默认值，避免历史账号默认拿到全部模型。
+func (s *AuthService) NormalizeUserModels(ctx context.Context) error {
+	users, err := s.repo.Users(ctx)
+	if err != nil {
+		return err
+	}
+	for _, user := range users {
+		if user.Role == "admin" || strings.TrimSpace(user.Models) != "" {
+			continue
+		}
+		user.Models = s.defaultModelList()
+		user.UpdatedAt = time.Now().UTC()
+		if err := s.repo.SaveUser(ctx, user); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SetDefaultModels 设置新用户默认可用的模型白名单，main 启动时注入。
+func (s *AuthService) SetDefaultModels(models []string) {
+	cleaned := make([]string, 0, len(models))
+	for _, item := range models {
+		if item = strings.TrimSpace(item); item != "" {
+			cleaned = append(cleaned, item)
+		}
+	}
+	s.defaultModels = cleaned
 }
 
 /* ---------- 口令与会话 ---------- */
@@ -215,7 +301,7 @@ func (s *AuthService) Register(ctx context.Context, username string, password st
 		return "", repository.User{}, err
 	}
 	now := time.Now().UTC()
-	item := repository.User{ID: newID(), Username: username, PasswordHash: hash, Role: "user", Enabled: true, Credits: 0, Plan: "free", Route: "web", CreatedAt: now, UpdatedAt: now}
+	item := repository.User{ID: newID(), Username: username, PasswordHash: hash, Role: "user", Enabled: true, Credits: 0, Plan: "free", Route: "web", Models: s.defaultModelList(), CreatedAt: now, UpdatedAt: now}
 	if err := s.repo.SaveUser(ctx, item); err != nil {
 		return "", repository.User{}, err
 	}
@@ -272,7 +358,7 @@ func (s *AuthService) Authenticate(ctx context.Context, authorization string, to
 }
 
 func userIdentity(user repository.User, apiKeyID string) Identity {
-	return Identity{ID: user.ID, Name: user.Username, Role: user.Role, Plans: splitList(user.Plan), Routes: splitList(user.Route), Credits: user.Credits, APIKeyID: apiKeyID}
+	return Identity{ID: user.ID, Name: user.Username, Role: user.Role, Plans: splitList(user.Plan), Routes: splitList(user.Route), Credits: user.Credits, Models: splitList(user.Models), APIKeyID: apiKeyID}
 }
 
 func splitList(value string) []string {
@@ -327,7 +413,7 @@ func (s *AuthService) Users(ctx context.Context) ([]repository.User, error) {
 	return s.repo.Users(ctx)
 }
 
-func (s *AuthService) CreateUser(ctx context.Context, username string, password string, role string, credits int, plan []string, route []string) (repository.User, error) {
+func (s *AuthService) CreateUser(ctx context.Context, username string, password string, role string, credits int, plan []string, route []string, models []string) (repository.User, error) {
 	username = strings.TrimSpace(username)
 	if len([]rune(username)) < 2 || len([]rune(username)) > 32 {
 		return repository.User{}, errors.New("用户名需要 2 到 32 个字符")
@@ -337,6 +423,9 @@ func (s *AuthService) CreateUser(ctx context.Context, username string, password 
 	}
 	if role != "admin" && role != "user" {
 		role = "user"
+	}
+	if len(models) == 0 && role != "admin" {
+		models = s.defaultModels
 	}
 	exists, err := s.repo.UsernameExists(ctx, username, "")
 	if err != nil {
@@ -350,11 +439,11 @@ func (s *AuthService) CreateUser(ctx context.Context, username string, password 
 		return repository.User{}, err
 	}
 	now := time.Now().UTC()
-	item := repository.User{ID: newID(), Username: username, PasswordHash: hash, Role: role, Enabled: true, Credits: max(0, credits), Plan: joinList(plan, "free"), Route: joinList(route, "web"), CreatedAt: now, UpdatedAt: now}
+	item := repository.User{ID: newID(), Username: username, PasswordHash: hash, Role: role, Enabled: true, Credits: max(0, credits), Plan: joinList(plan, "free"), Route: joinList(route, "web"), Models: joinModels(role, models), CreatedAt: now, UpdatedAt: now}
 	return item, s.repo.SaveUser(ctx, item)
 }
 
-func (s *AuthService) UpdateUser(ctx context.Context, id string, username *string, password *string, enabled *bool, role *string, credits *int, plan []string, route []string) (repository.User, error) {
+func (s *AuthService) UpdateUser(ctx context.Context, id string, username *string, password *string, enabled *bool, role *string, credits *int, plan []string, route []string, models []string) (repository.User, error) {
 	item, err := s.repo.UserByID(ctx, id)
 	if err != nil {
 		return repository.User{}, err
@@ -397,6 +486,12 @@ func (s *AuthService) UpdateUser(ctx context.Context, id string, username *strin
 	}
 	if len(route) > 0 {
 		item.Route = joinList(route, "web")
+	}
+	if models != nil {
+		if len(models) == 0 && item.Role != "admin" {
+			models = s.defaultModels
+		}
+		item.Models = joinModels(item.Role, models)
 	}
 	item.UpdatedAt = time.Now().UTC()
 	return item, s.repo.SaveUser(ctx, item)
@@ -633,6 +728,27 @@ func (s *AuthService) RefundCredits(ctx context.Context, identity Identity, amou
 }
 
 func newID() string { return strings.ReplaceAll(uuid.NewString(), "-", "") }
+
+// defaultModelList 返回新用户默认模型，未配置时只开放生图模型。
+func (s *AuthService) defaultModelList() string {
+	return joinModels("user", s.defaultModels)
+}
+
+// joinModels 规整模型白名单：管理员不限制，普通用户按列表限制。
+func joinModels(role string, models []string) string {
+	if role == "admin" {
+		return ""
+	}
+	cleaned := []string{}
+	seen := map[string]bool{}
+	for _, value := range models {
+		if value = strings.TrimSpace(value); value != "" && !seen[value] {
+			seen[value] = true
+			cleaned = append(cleaned, value)
+		}
+	}
+	return strings.Join(cleaned, ",")
+}
 
 func joinList(values []string, fallback string) string {
 	cleaned := []string{}

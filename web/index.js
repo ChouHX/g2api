@@ -629,9 +629,10 @@ Alpine.data("chat", () => {
 
     init() {
       api("/v1/models").then((result) => {
-        const ids = [...new Set(result.data.map((item) => item.id))];
-        this.models = [...new Set(["auto", ...result.data.filter((item) => item.type !== "image").map((item) => item.id)])];
         this.imageModels = result.data.filter((item) => item.type === "image").map((item) => item.id);
+        const text = result.data.filter((item) => item.type !== "image").map((item) => item.id);
+        this.models = text.length ? [...new Set(["auto", ...text])] : [];
+        this.syncModes();
       }).catch((error) => this.error = error.message);
       api("/api/conversations").then((result) => this.list = result).catch((error) => this.error = error.message);
       this.loadQuota();
@@ -682,6 +683,19 @@ Alpine.data("chat", () => {
 
     get settingsLabel() {
       return `${this.settings.ratio} · ${this.settings.count} 张`;
+    },
+
+    /** 按服务端返回的模型可用性裁剪创作模式：只有生图模型时只保留生图。 */
+    syncModes() {
+      const modes = creationModes.filter((item) => {
+        if (item.value === "chat") return this.models.length > 0;
+        if (item.value === "image") return this.imageModels.length > 0;
+        return this.models.length > 0;
+      });
+      this.modes = modes.length ? modes : creationModes;
+      if (!modes.some((item) => item.value === this.mode)) this.mode = modes[0]?.value ?? "image";
+      this.type = this.modes.find((item) => item.value === this.mode)?.types[0] ?? "image";
+      this.model = this.type === "image" ? this.imageModels[0] ?? "" : "auto";
     },
 
     setMode(mode) {
@@ -1582,14 +1596,16 @@ Alpine.data("wallet", () => ({
 /* ---------- 页面：users（管理员） ---------- */
 Alpine.data("users", () => ({
   items: [],
+  models: [],
+  imageModel: "",
   loading: true,
   query: "",
   page: 1,
   size: 20,
-  form: { open: false, id: "", username: "", password: "", role: "user", credits: 0, plan: ["free"], route: ["web"], enabled: true, error: "", saving: false },
+  form: { open: false, id: "", username: "", password: "", role: "user", credits: 0, plan: ["free"], route: ["web"], models: [], enabled: true, error: "", saving: false },
 
   async init() {
-    await this.load();
+    await Promise.all([this.load(), this.loadModels()]);
   },
 
   async load() {
@@ -1600,6 +1616,28 @@ Alpine.data("users", () => ({
     } finally {
       this.loading = false;
     }
+  },
+
+  /** 可分配模型取自服务端当前可用模型，生图模型固定排在最前。 */
+  async loadModels() {
+    try {
+      const result = await api("/v1/models");
+      const image = result.data.filter((item) => item.type === "image").map((item) => item.id);
+      const text = result.data.filter((item) => item.type !== "image").map((item) => item.id).sort();
+      this.models = [...image, ...text];
+      this.imageModel = image[0] ?? "";
+    } catch (error) {
+      toast(error.message);
+    }
+  },
+
+  /** 快捷设置：只开放生图，或放开全部模型。 */
+  onlyImage() {
+    this.form.models = this.imageModel ? [this.imageModel] : [];
+  },
+
+  allModels() {
+    this.form.models = [...this.models];
   },
 
   get filtered() {
@@ -1620,6 +1658,7 @@ Alpine.data("users", () => ({
       credits: item?.credits ?? 0,
       plan: item?.plan?.length ? item.plan : ["free"],
       route: item?.route?.length ? item.route : ["web"],
+      models: item ? item.models ?? [] : this.imageModel ? [this.imageModel] : [],
       enabled: item?.enabled ?? true,
       error: "",
       saving: false,
@@ -1629,7 +1668,7 @@ Alpine.data("users", () => ({
   async save() {
     this.form.saving = true;
     try {
-      const body = { username: this.form.username, role: this.form.role, credits: Number(this.form.credits) || 0, plan: this.form.plan, route: this.form.route, enabled: this.form.enabled };
+      const body = { username: this.form.username, role: this.form.role, credits: Number(this.form.credits) || 0, plan: this.form.plan, route: this.form.route, models: this.form.role === "admin" ? [] : this.form.models, enabled: this.form.enabled };
       if (this.form.password) body.password = this.form.password;
       if (this.form.id) await api(`/api/users/${this.form.id}`, { method: "POST", body });
       else await api("/api/users", { method: "POST", body: { ...body, password: this.form.password } });

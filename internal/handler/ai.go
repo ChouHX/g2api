@@ -35,6 +35,12 @@ func NewAIHandler(ai *service.AIService, logs *service.LogService, auth *service
 // generateImages 在调用上游前后统一处理生图次数：先按张数扣减，失败退回。
 func (h *AIHandler) generateImages(c *gin.Context, request service.ImageRequest, callLog *service.CallLog) ([]service.ImageResult, error) {
 	caller := identity(c)
+	if request.Model == "" || request.Model == "auto" {
+		request.Model = h.service.ImageModelName()
+	}
+	if !caller.AllowsModel(request.Model) {
+		return nil, service.NewModelDenied(request.Model)
+	}
 	amount := max(1, request.Count)
 	remaining, err := h.auth.ConsumeCredits(c.Request.Context(), caller, amount)
 	if err != nil {
@@ -51,6 +57,20 @@ func (h *AIHandler) generateImages(c *gin.Context, request service.ImageRequest,
 	}
 	return results, nil
 }
+// ensureText 校验对话能力：模型不在白名单时提示具体模型，只开放生图时提示未开通对话。
+func (h *AIHandler) ensureText(c *gin.Context, model string) bool {
+	caller := identity(c)
+	if !caller.AllowsModel(model) {
+		writeError(c, http.StatusForbidden, errors.New(service.ModelDeniedMessage(model)))
+		return false
+	}
+	if caller.Capabilities(h.service.ImageModelName())["text"] {
+		return true
+	}
+	writeError(c, http.StatusForbidden, errors.New("当前账号未开通对话模型，请联系管理员开通"))
+	return false
+}
+
 func (h *AIHandler) RegisterRoutes(router *gin.RouterGroup) {
 	router.POST("/images/generations", h.images)
 	router.POST("/images/edits", h.images)
@@ -98,9 +118,13 @@ func (h *AIHandler) chat(c *gin.Context) {
 	if options, ok := body["stream_options"].(map[string]any); ok {
 		includeUsage, _ = options["include_usage"].(bool)
 	}
+	imageMode := h.service.IsImageModel(model) || imageModalityRequested(body["modalities"])
+	if !imageMode && !h.ensureText(c, model) {
+		return
+	}
 	requestData, _ := json.Marshal(messages)
 	callLog := h.logs.NewCallLog(identity(c), c.Request.URL.Path, model, "文本生成", string(requestData), time.Now())
-	if h.service.IsImageModel(model) || imageModalityRequested(body["modalities"]) {
+	if imageMode {
 		id, created := service.NewID("chatcmpl-"), time.Now().Unix()
 		request := imageRequestFromMessages(messages, model, body, requestBaseURL(c))
 		results, err := h.generateImages(c, request, callLog)
@@ -264,9 +288,13 @@ func (h *AIHandler) responses(c *gin.Context) {
 		writeError(c, http.StatusBadRequest, errors.New("input text is required for web_search"))
 		return
 	}
+	imageMode := imageGenerationRequested(body["tools"])
+	if !imageMode && !h.ensureText(c, model) {
+		return
+	}
 	requestData, _ := json.Marshal(messages)
 	callLog := h.logs.NewCallLog(identity(c), c.Request.URL.Path, model, "Responses", string(requestData), time.Now())
-	if imageGenerationRequested(body["tools"]) {
+	if imageMode {
 		id, created := service.NewID("resp_"), time.Now().Unix()
 		request := imageRequestFromMessages(messages, model, body, requestBaseURL(c))
 		request.ResponseFormat = "b64_json"
@@ -427,6 +455,9 @@ func (h *AIHandler) messages(c *gin.Context) {
 	messages = protocol.WithToolPrompt(messages, body["tools"], body["tool_choice"])
 	stream, _ := body["stream"].(bool)
 	id := service.NewID("msg_")
+	if !h.ensureText(c, model) {
+		return
+	}
 	requestData, _ := json.Marshal(messages)
 	callLog := h.logs.NewCallLog(identity(c), c.Request.URL.Path, model, "Messages", string(requestData), time.Now())
 	if stream {
@@ -496,6 +527,14 @@ func (h *AIHandler) images(c *gin.Context) {
 	request, err := parseImageRequest(c)
 	if err != nil {
 		writeError(c, http.StatusBadRequest, err)
+		return
+	}
+	caller := identity(c)
+	if request.Model == "" || request.Model == "auto" {
+		request.Model = h.service.ImageModelName()
+	}
+	if !caller.AllowsModel(request.Model) {
+		writeImageError(c, service.NewModelDenied(request.Model))
 		return
 	}
 	summary := "文生图"
